@@ -102,7 +102,7 @@ fan-out analysis port, `uvm_in_order_comparator`
 
 ---
 
-### 2.2 Coverage Model: Closure-Driven Framework  *(P1 — 1 day)*
+### 2.2 Coverage Model: Closure-Driven Framework  *(P1 — 1 day)* ✓ DONE
 
 **Motivation.** Coverage-driven verification is a core competency. The current
 coverage class samples transactions but has no mechanism to drive the test
@@ -301,7 +301,7 @@ control, `fork-join`
 
 ---
 
-### 2.4 Monitor Enhancement: Timing Metrics & Performance  *(P1 — 0.5 days)*
+### 2.4 Monitor Enhancement: Timing Metrics & Performance  *(P1 — 0.5 days)* ✓ DONE
 
 **Motivation.** The current monitor collects transactions but discards timing.
 A production monitor captures latency so the scoreboard can enforce

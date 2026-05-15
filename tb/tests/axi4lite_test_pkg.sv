@@ -326,5 +326,67 @@ package axi4lite_test_pkg;
         endtask
     endclass
 
+    // ================================================================== //
+    // Coverage closure test — §2.2.2: CDV loop with $get_coverage()      //
+    // Runs random stimulus in batches until the coverage goal is met      //
+    // or the iteration limit is exceeded.                                 //
+    // ================================================================== //
+    class axi4lite_coverage_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_coverage_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        int unsigned goal_pct   = 90;   // coverage target in percent
+        int unsigned max_iter   = 20;   // bail-out if not met after this many rounds
+        int unsigned batch_size = 25;   // transactions per round
+
+        task run_phase(uvm_phase phase);
+            int unsigned iter = 0;
+            real         cov;
+            phase.raise_objection(this, "coverage_test started");
+
+            do begin
+                axi4lite_rand_seq seq;
+                seq          = axi4lite_rand_seq::type_id::create("seq");
+                seq.num_txns = batch_size;
+                run_seq(seq);
+                // $get_coverage() returns aggregate coverage 0.0–100.0
+                cov = $get_coverage();
+                `uvm_info("CDV", $sformatf(
+                    "Iter %0d: $get_coverage()=%.1f%%  goal=%0d%%",
+                    iter, cov, goal_pct), UVM_NONE)
+                iter++;
+            end while (cov < real'(goal_pct) && iter < max_iter);
+
+            if (cov < real'(goal_pct))
+                `uvm_warning("CDV", $sformatf(
+                    "Coverage goal %0d%% not met after %0d iters: %.1f%%",
+                    goal_pct, max_iter, cov))
+            else
+                `uvm_info("CDV", $sformatf(
+                    "Coverage goal %0d%% reached after %0d iters",
+                    goal_pct, iter), UVM_NONE)
+
+            phase.drop_objection(this, "coverage_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // Performance test — §2.4: exercises perf_monitor SLA reporting       //
+    // ================================================================== //
+    class axi4lite_perf_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_perf_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_rand_seq seq;
+            phase.raise_objection(this, "perf_test started");
+            seq          = axi4lite_rand_seq::type_id::create("seq");
+            seq.num_txns = 100;
+            run_seq(seq);
+            // perf_mon.report_phase() prints avg/max latency with SLA info
+            phase.drop_objection(this, "perf_test done");
+        endtask
+    endclass
+
 endpackage
 `endif

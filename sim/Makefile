@@ -88,15 +88,17 @@ waves:
 	$(MAKE) xcelium WAVES=1
 
 regression:
-	$(MAKE) xcelium TEST=axi4lite_smoke_test    SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_rand_test     SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_ro_test       SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_w1c_test      SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_strb_test     SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_ral_test      SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_stress_test   SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_callback_test SEED=$(SEED)
-	$(MAKE) xcelium TEST=axi4lite_priority_test SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_smoke_test      SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_rand_test       SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_ro_test         SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_w1c_test        SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_strb_test       SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_ral_test        SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_stress_test     SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_callback_test   SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_priority_test   SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_coverage_test   SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_perf_test       SEED=$(SEED)
 
 rand_regress:
 	@for s in $(shell seq 1 $(N)); do \
@@ -181,7 +183,7 @@ help:
 	@echo "   questa         Compile + sim with Questa"
 	@echo "   vcs            Compile + sim with Synopsys VCS"
 	@echo "   waves          Xcelium with waveform dump"
-	@echo "   regression     All 9 tests, one seed"
+	@echo "   regression     All 11 tests, one seed"
 	@echo "   rand_regress   rand_test across N seeds (default N=5)"
 	@echo "   cov_report     Generate HTML coverage report (Xcelium)"
 	@echo ""

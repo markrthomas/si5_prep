@@ -34,6 +34,11 @@ package axi4lite_agent_pkg;
              logic [1:0]   resp;          // filled in by driver
         rand int unsigned  inject_delay;  // inter-channel idle cycles
 
+        // Timing metadata — populated by monitor; not part of stimulus identity
+        longint unsigned  start_time_ps  = 0;   // simulation time of first handshake
+        longint unsigned  end_time_ps    = 0;   // simulation time of last handshake
+        int unsigned      aw_to_w_cycles = 0;   // cycles between AW and W (writes)
+
         // Standard valid addresses
         constraint c_addr_aligned { addr[1:0] == 2'b00; }
         constraint c_addr_range   { addr inside {32'h0, 32'h4, 32'h8, 32'hC}; }
@@ -217,6 +222,9 @@ package axi4lite_agent_pkg;
         virtual axi4lite_if.monitor_mp  vif;
         uvm_analysis_port #(axi4lite_seq_item) ap;
 
+        // Must match tb_top clock: always #5 → 10 ns period; timescale 1ns/1ps
+        localparam real CLK_PERIOD_NS = 10.0;
+
         function new(string name, uvm_component parent);
             super.new(name, parent);
         endfunction
@@ -240,19 +248,26 @@ package axi4lite_agent_pkg;
 
         task monitor_writes();
             axi4lite_seq_item item;
+            real aw_time_ns;
             forever begin
-                // Collect AW, W, and B as one logical transaction
+                // AW handshake — start of write transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.awvalid && vif.monitor_cb.awready));
-                item        = axi4lite_seq_item::type_id::create("mon_wr");
-                item.access = UVM_WRITE;
-                item.addr   = vif.monitor_cb.awaddr;
+                item                = axi4lite_seq_item::type_id::create("mon_wr");
+                item.access         = UVM_WRITE;
+                item.addr           = vif.monitor_cb.awaddr;
+                item.start_time_ps  = longint'($realtime * 1000.0);  // ns → ps
+                aw_time_ns          = $realtime;
 
+                // W handshake — capture data and cycle gap from AW
                 @(vif.monitor_cb iff (vif.monitor_cb.wvalid && vif.monitor_cb.wready));
-                item.data = vif.monitor_cb.wdata;
-                item.strb = vif.monitor_cb.wstrb;
+                item.data           = vif.monitor_cb.wdata;
+                item.strb           = vif.monitor_cb.wstrb;
+                item.aw_to_w_cycles = int'(($realtime - aw_time_ns) / CLK_PERIOD_NS + 0.5);
 
+                // B handshake — end of write transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.bvalid && vif.monitor_cb.bready));
-                item.resp = vif.monitor_cb.bresp;
+                item.resp           = vif.monitor_cb.bresp;
+                item.end_time_ps    = longint'($realtime * 1000.0);
                 ap.write(item);
             end
         endtask
@@ -260,14 +275,18 @@ package axi4lite_agent_pkg;
         task monitor_reads();
             axi4lite_seq_item item;
             forever begin
+                // AR handshake — start of read transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.arvalid && vif.monitor_cb.arready));
-                item        = axi4lite_seq_item::type_id::create("mon_rd");
-                item.access = UVM_READ;
-                item.addr   = vif.monitor_cb.araddr;
+                item               = axi4lite_seq_item::type_id::create("mon_rd");
+                item.access        = UVM_READ;
+                item.addr          = vif.monitor_cb.araddr;
+                item.start_time_ps = longint'($realtime * 1000.0);
 
+                // R handshake — end of read transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.rvalid && vif.monitor_cb.rready));
-                item.data = vif.monitor_cb.rdata;
-                item.resp = vif.monitor_cb.rresp;
+                item.data          = vif.monitor_cb.rdata;
+                item.resp          = vif.monitor_cb.rresp;
+                item.end_time_ps   = longint'($realtime * 1000.0);
                 ap.write(item);
             end
         endtask

@@ -84,7 +84,76 @@ package axi4lite_env_pkg;
     endclass
 
     // ================================================================== //
-    // Functional coverage — enhanced covergroup                            //
+    // Performance monitor — §2.4: latency tracking and SLA enforcement   //
+    // Subscribes to monitor's analysis port; fires warnings on violation. //
+    // ================================================================== //
+    class axi4lite_perf_monitor extends uvm_subscriber #(axi4lite_seq_item);
+        `uvm_component_utils(axi4lite_perf_monitor)
+
+        longint unsigned total_write_lat_ps = 0;
+        longint unsigned total_read_lat_ps  = 0;
+        longint unsigned max_write_lat_ps   = 0;
+        longint unsigned max_read_lat_ps    = 0;
+        int unsigned     write_count        = 0;
+        int unsigned     read_count         = 0;
+
+        // Configurable SLAs — override via config_db or test field assignment
+        int unsigned write_sla_ps = 200_000;  // 200 ns
+        int unsigned read_sla_ps  = 100_000;  // 100 ns
+
+        function new(string name, uvm_component parent);
+            super.new(name, parent);
+        endfunction
+
+        function void build_phase(uvm_phase phase);
+            super.build_phase(phase);
+            void'(uvm_config_db #(int unsigned)::get(
+                this, "", "write_sla_ps", write_sla_ps));
+            void'(uvm_config_db #(int unsigned)::get(
+                this, "", "read_sla_ps",  read_sla_ps));
+        endfunction
+
+        function void write(axi4lite_seq_item t);
+            longint unsigned lat;
+            if (t.end_time_ps == 0 || t.start_time_ps == 0) return;
+            lat = t.end_time_ps - t.start_time_ps;
+            if (t.access == UVM_WRITE) begin
+                total_write_lat_ps += lat;
+                write_count++;
+                if (lat > max_write_lat_ps) max_write_lat_ps = lat;
+                if (lat > write_sla_ps)
+                    `uvm_warning("PERF", $sformatf(
+                        "Write SLA exceeded: %0d ps > %0d ps  addr=0x%08h",
+                        lat, write_sla_ps, t.addr))
+            end else begin
+                total_read_lat_ps += lat;
+                read_count++;
+                if (lat > max_read_lat_ps) max_read_lat_ps = lat;
+                if (lat > read_sla_ps)
+                    `uvm_warning("PERF", $sformatf(
+                        "Read SLA exceeded: %0d ps > %0d ps  addr=0x%08h",
+                        lat, read_sla_ps, t.addr))
+            end
+        endfunction
+
+        function void report_phase(uvm_phase phase);
+            if (write_count > 0)
+                `uvm_info("PERF", $sformatf(
+                    "Write: count=%0d  avg=%0d ps  max=%0d ps  SLA=%0d ps",
+                    write_count,
+                    total_write_lat_ps / write_count,
+                    max_write_lat_ps, write_sla_ps), UVM_NONE)
+            if (read_count > 0)
+                `uvm_info("PERF", $sformatf(
+                    "Read:  count=%0d  avg=%0d ps  max=%0d ps  SLA=%0d ps",
+                    read_count,
+                    total_read_lat_ps / read_count,
+                    max_read_lat_ps, read_sla_ps), UVM_NONE)
+        endfunction
+    endclass
+
+    // ================================================================== //
+    // Functional coverage — §2.2.1: timing coverpoints + resp×addr cross  //
     // ================================================================== //
     class axi4lite_coverage extends uvm_subscriber #(axi4lite_seq_item);
         `uvm_component_utils(axi4lite_coverage)
@@ -96,7 +165,9 @@ package axi4lite_env_pkg;
             logic [1:0]  addr_idx,
             logic [3:0]  strb,
             logic [1:0]  resp,
-            int unsigned delay
+            int unsigned delay,
+            int unsigned aw_to_w,       // cycles between AW and W handshakes
+            longint unsigned latency_ps  // end-to-end transaction latency
         );
             option.per_instance = 1;
             option.goal         = 90;
@@ -125,8 +196,26 @@ package axi4lite_env_pkg;
                 bins low  = {[1:2]};
                 bins high = {[3:$]};
             }
+
+            // §2.2.1: AW-to-W gap coverage (tests WS_AW and WS_W FSM paths)
+            cp_aw_w_gap: coverpoint aw_to_w {
+                bins same_cycle = {0};
+                bins one        = {1};
+                bins two_four   = {[2:4]};
+                bins five_plus  = {[5:$]};
+            }
+
+            // §2.2.1: Transaction latency buckets
+            cp_latency: coverpoint latency_ps {
+                bins fast   = {[0:50_000]};         // ≤ 50 ns
+                bins medium = {[50_001:200_000]};   // 51–200 ns
+                bins slow   = {[200_001:$]};        // > 200 ns
+            }
+
             cx_access_addr: cross cp_access, cp_addr;
             cx_wr_strb:     cross cp_access, cp_strb { ignore_bins rd_strb = binsof(cp_access.rd); }
+            // §2.2.1: Response type crossed with register address
+            cx_resp_addr:   cross cp_resp, cp_addr;
         endgroup
 
         function new(string name, uvm_component parent);
@@ -135,8 +224,12 @@ package axi4lite_env_pkg;
         endfunction
 
         function void write(axi4lite_seq_item t);
+            longint unsigned lat;
             item = t;
-            axi4lite_cg.sample(t.access, t.addr[3:2], t.strb, t.resp, t.inject_delay);
+            lat  = (t.end_time_ps > t.start_time_ps) ?
+                   (t.end_time_ps - t.start_time_ps) : 0;
+            axi4lite_cg.sample(t.access, t.addr[3:2], t.strb, t.resp,
+                               t.inject_delay, t.aw_to_w_cycles, lat);
         endfunction
 
         function void extract_phase(uvm_phase phase);
@@ -154,6 +247,7 @@ package axi4lite_env_pkg;
         axi4lite_agent          agent;
         axi4lite_sb_env         sb_env;   // nested scoreboard env (predictor + checker)
         axi4lite_coverage       cov;
+        axi4lite_perf_monitor   perf_mon;
         axi4lite_vsequencer     vseqr;
         axi4lite_reg_block      regblock;
         uvm_reg_predictor #(axi4lite_seq_item) predictor;
@@ -166,10 +260,11 @@ package axi4lite_env_pkg;
             axi4lite_reg_adapter adapter;
             super.build_phase(phase);
 
-            agent     = axi4lite_agent::type_id::create("agent",  this);
-            sb_env    = axi4lite_sb_env::type_id::create("sb_env", this);
-            cov       = axi4lite_coverage::type_id::create("cov",  this);
-            vseqr     = axi4lite_vsequencer::type_id::create("vseqr", this);
+            agent    = axi4lite_agent::type_id::create("agent",    this);
+            sb_env   = axi4lite_sb_env::type_id::create("sb_env",  this);
+            cov      = axi4lite_coverage::type_id::create("cov",    this);
+            perf_mon = axi4lite_perf_monitor::type_id::create("perf_mon", this);
+            vseqr    = axi4lite_vsequencer::type_id::create("vseqr", this);
 
             // Build and integrate register block
             regblock  = axi4lite_reg_block::type_id::create("regblock");
@@ -190,8 +285,9 @@ package axi4lite_env_pkg;
             agent.ap.connect(sb_env.predictor.analysis_export);
             agent.ap.connect(sb_env.checker.actual_imp);
 
-            // Monitor → coverage
+            // Monitor → coverage + performance monitor
             agent.ap.connect(cov.analysis_export);
+            agent.ap.connect(perf_mon.analysis_export);
 
             // Monitor → RAL predictor (keeps mirror values current)
             agent.ap.connect(predictor.bus_in);
