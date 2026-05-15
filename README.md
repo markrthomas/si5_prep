@@ -1,62 +1,151 @@
-# AXI4-Lite Slave — RTL + UVM TB (Xcelium)
+# AXI4-Lite Slave — RTL + Full UVM TB
 
-Interview prep: RTL design and full UVM testbench targeting Cadence Xcelium.
+Interview prep: complete RTL design and UVM testbench targeting Xcelium,
+portable to Questa/VCS, with iverilog + Verilator RTL backup checks.
 
-## Design
+## Register map
 
-`rtl/axi4lite_slave.sv` — AXI4-Lite register slave with four 32-bit registers:
+| Offset | Name | Type    | Reset        | Behavior                           |
+|--------|------|---------|--------------|-------------------------------------|
+| 0x00   | REG0 | RW      | 0x0          | Full read/write with byte enables   |
+| 0x04   | REG1 | RW      | 0x0          | Full read/write with byte enables   |
+| 0x08   | REG2 | RO      | 0xDEAD_BEEF  | Writes silently ignored             |
+| 0x0C   | REG3 | W1C/RC  | 0xFFFF_FFFF  | Write-1-clears bits; clears on read |
 
-| Offset | Name    | Type    | Reset       | Notes                    |
-|--------|---------|---------|-------------|--------------------------|
-| 0x00   | REG0    | R/W     | 0x0         |                          |
-| 0x04   | REG1    | R/W     | 0x0         |                          |
-| 0x08   | REG2    | RO      | 0xDEAD_BEEF | Writes silently ignored  |
-| 0x0C   | REG3    | W1C/RC  | 0xFFFF_FFFF | Write-1 clears; clear on read |
+Write simultaneously to both AW+W channels; out-of-range address (bits[31:4]≠0) returns SLVERR.
 
-## Testbench structure
+## Repository structure
 
 ```
+rtl/
+  axi4lite_slave.sv        FSM-based DUT (WS/RS state machines, single always_ff)
+  axi4lite_slave_sva.sv    SVA protocol checker — bound to DUT via tb_top bind
+
+dpi/
+  axi4lite_dpi.c           C golden model (shadow registers); imported via DPI-C
+
 tb/
-  interfaces/   axi4lite_if.sv          — SV interface with driver/monitor clocking blocks
-  agents/       axi4lite_agent_pkg.sv   — seq_item, driver, monitor, agent
-  env/          axi4lite_env_pkg.sv     — scoreboard (shadow model), coverage, env
-  sequences/    axi4lite_seq_lib_pkg.sv — write, read, random, wr-rd sequences
-  tests/        axi4lite_test_pkg.sv    — smoke, rand, RO, W1C tests
-  top/          tb_top.sv               — DUT instantiation, config_db wiring
+  interfaces/
+    axi4lite_if.sv         SV interface with driver/monitor clocking blocks
+  cfg/
+    axi4lite_cfg_pkg.sv    Config object (axi4lite_agent_cfg) for vif + settings
+  agents/
+    axi4lite_agent_pkg.sv  seq_item (solve..before, rand_mode, do_copy/compare),
+                           callback base (axi4lite_drv_cbs), driver (uvm_do_callbacks,
+                           put_response), monitor (fork-join), agent (config-driven)
+  ral/
+    axi4lite_ral_pkg.sv    UVM RAL: reg0/1/2/3 classes, reg_block, reg_adapter
+  env/
+    axi4lite_env_pkg.sv    Error-inject callback, report_catcher, virtual sequencer,
+                           scoreboard (uvm_tlm_analysis_fifo, DPI cross-check,
+                           assoc array txn log), coverage (cross, ignore_bins),
+                           env (RAL predictor, print_topology)
+  sequences/
+    axi4lite_seq_lib_pkg.sv  base_seq (write_reg/read_reg helpers), write/read/
+                              wr_rd/rand (randcase) / strb / priority (lock/grab) /
+                              RAL / virtual sequences (p_sequencer, uvm_barrier,
+                              fork-join_any, uvm_event_pool)
+  tests/
+    axi4lite_test_pkg.sv   base_test ($value$plusargs, report_catcher, factory print),
+                           smoke / rand / ro / w1c / strb / ral (hw_reset_seq,
+                           bit_bash_seq) / stress (vseq) / override (type_override) /
+                           callback / priority tests
+  top/
+    tb_top.sv              DPI import, SVA bind, config_db wiring, VCD/SHM waves,
+                           timeout guard
+    rtl_smoke_tb.sv        Non-UVM smoke TB (iverilog/Verilator compatible)
+
 sim/
-  Makefile      — xrun-based targets
-  xrun.f        — compilation filelist
+  Makefile                 Multi-sim: xcelium / questa / vcs / verilator / iverilog
+  xrun.f                   Xcelium filelist
+  questa.f                 Questa filelist
+  vcs.f                    VCS filelist
 ```
+
+## UVM features demonstrated
+
+| Category       | Features                                                                 |
+|----------------|--------------------------------------------------------------------------|
+| Architecture   | Agent/env/test hierarchy, virtual sequencer, TLM analysis FIFO          |
+| Factory        | `type_id::create`, type override (`set_type_override`), `print()`       |
+| Config         | Config object via `config_db`, `check_cfg()`, `get_full_name()`         |
+| RAL            | `uvm_reg`, `uvm_reg_block`, `uvm_reg_map`, `uvm_reg_adapter`,           |
+|                | `uvm_reg_predictor`, `hw_reset_seq`, `bit_bash_seq`                     |
+| Callbacks      | `uvm_callback`, `uvm_register_cb`, `uvm_do_callbacks`, `uvm_callbacks::add` |
+| Sequences      | `uvm_do_with`, `uvm_create/send`, `get_response`, `randcase`,           |
+|                | virtual sequences, `p_sequencer`, lock/grab                             |
+| Synchronization| `uvm_event_pool`, `uvm_barrier`, `fork-join_any`, `disable fork`        |
+| Reporting      | `uvm_report_catcher`, error counting/suppression                        |
+| Phases         | build, connect, start_of_sim, end_of_elab, run, extract, report         |
+| Coverage       | Covergroup with `cross`, `ignore_bins`, `get_inst_coverage()`           |
+
+## SystemVerilog features demonstrated
+
+| Feature                | Location                                      |
+|------------------------|-----------------------------------------------|
+| SVA concurrent props   | `axi4lite_slave_sva.sv` (properties, sequences, bind) |
+| DPI-C                  | `dpi/axi4lite_dpi.c` + `tb_top.sv` imports   |
+| Clocking blocks        | `axi4lite_if.sv` (driver_cb / monitor_cb)    |
+| Packed struct          | `axi4lite_agent_pkg.sv` (`axi4lite_resp_t`)  |
+| FSM enums              | `axi4lite_slave.sv` (`wr_state_e`, `rd_state_e`) |
+| `solve...before`       | `axi4lite_seq_item` constraint                |
+| `rand_mode()`          | `axi4lite_err_inject_cbs`                     |
+| Dynamic arrays/queues  | scoreboard (`txn_log` assoc array, `strb_vals` queue) |
+| `$cast`                | RAL adapter `bus2reg`                         |
+| `fork-join{_any,_none}`| monitor, stress vseq, priority test           |
+| Semaphore              | `axi4lite_err_inject_cbs.throttle`            |
+| `$value$plusargs`      | base_test, tb_top timeout/reset               |
 
 ## Running simulations
 
 ```bash
 cd sim
 
-# Smoke test (default)
-make sim
+# Smoke test (Xcelium)
+make xcelium
 
-# Specific test
-make sim TEST=axi4lite_rand_test SEED=42
+# Specific test + seed
+make xcelium TEST=axi4lite_rand_test SEED=42
 
-# All tests
+# All 9 tests
 make regression
 
-# Random regression (5 seeds)
-make rand_regress N=5
+# Random test across 10 seeds
+make rand_regress N=10
 
 # With waveforms
-make waves TEST=axi4lite_smoke_test
+make waves TEST=axi4lite_stress_test
 
-# Clean
-make clean
+# RAL test (requires UVM RAL library)
+make xcelium TEST=axi4lite_ral_test
+
+# Factory override test
+make xcelium TEST=axi4lite_override_test
+
+# Alternative simulators
+make questa TEST=axi4lite_smoke_test
+make vcs    TEST=axi4lite_smoke_test
+
+# RTL-only checks (no simulator license required)
+make verilator_check          # Verilator lint
+make iverilog_sim             # iverilog compile + run smoke TB
+make rtl_check                # both
+
+# Coverage report (Xcelium imc)
+make cov_report
 ```
 
-## UVM test names
+## Test inventory
 
-| Test class               | What it covers                         |
-|--------------------------|----------------------------------------|
-| `axi4lite_smoke_test`    | Single write + readback on REG0        |
-| `axi4lite_rand_test`     | 50 random read/write transactions      |
-| `axi4lite_ro_test`       | RO register ignores writes             |
-| `axi4lite_w1c_test`      | W1C bits and clear-on-read behavior    |
+| Test class                  | What it covers                                    |
+|-----------------------------|---------------------------------------------------|
+| `axi4lite_smoke_test`       | Write + readback REG0                             |
+| `axi4lite_rand_test`        | 50 random accesses with randcase weighting        |
+| `axi4lite_ro_test`          | REG2 ignores writes, returns reset value          |
+| `axi4lite_w1c_test`         | W1C bits + clear-on-read behavior                 |
+| `axi4lite_strb_test`        | All byte-lane strobe combinations                 |
+| `axi4lite_ral_test`         | RAL hw_reset + bit_bash + custom RAL sequence     |
+| `axi4lite_stress_test`      | Virtual sequence: concurrent fork-join_any        |
+| `axi4lite_override_test`    | Factory type override → err_seq_item (SLVERR)     |
+| `axi4lite_callback_test`    | Error-injection callback, random delay injection  |
+| `axi4lite_priority_test`    | Sequencer lock/grab with background traffic       |

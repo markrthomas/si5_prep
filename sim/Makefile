@@ -1,63 +1,200 @@
-XRUN    := xrun
-TOP     := tb_top
-TEST    ?= axi4lite_smoke_test
-SEED    ?= 1
-WAVES   ?= 0
+# ======================================================================
+# AXI4-Lite slave UVM TB — multi-simulator Makefile
+# Primary: Xcelium (xrun)   Alt: Questa (vlog/vsim), VCS (vlogan/vcs)
+# RTL checks: Verilator, iverilog
+# ======================================================================
 
+# ---- Tool paths (override from environment if needed) ----------------
+XRUN      ?= xrun
+VLOG      ?= vlog
+VSIM      ?= vsim
+VLOGAN    ?= vlogan
+VCS_BIN   ?= vcs
+VERILATOR ?= verilator
+IVERILOG  ?= iverilog
+VVP       ?= vvp
+GCC       ?= gcc
+
+# ---- Test & seed selection -------------------------------------------
+TEST      ?= axi4lite_smoke_test
+SEED      ?= 1
+WAVES     ?= 0
+N         ?= 5           # seeds for rand_regress
+TIMEOUT   ?= 5000000     # ns
+
+# ---- Xcelium flags ---------------------------------------------------
 XRUN_FLAGS := \
     -sv \
     -uvm \
     -uvmhome CDNS-1.2 \
     -timescale 1ns/1ps \
     -access +rwc \
-    -top $(TOP) \
+    -top tb_top \
     -svseed $(SEED) \
-    -xmlibdirname xcelium.d
+    -xmlibdirname xcelium.d \
+    -define XCELIUM \
+    -coverage all \
+    -covoverwrite \
+    -covfile coverage.ccf
 
-SIM_FLAGS := \
+UVM_FLAGS  := \
     +UVM_TESTNAME=$(TEST) \
-    +UVM_VERBOSITY=UVM_MEDIUM
+    +UVM_VERBOSITY=UVM_MEDIUM \
+    +TIMEOUT_NS=$(TIMEOUT)
 
 ifeq ($(WAVES),1)
-SIM_FLAGS += +WAVES
+UVM_FLAGS += +WAVES
 endif
 
-.PHONY: all sim waves clean help
+# DPI: xrun links C files automatically when listed on command line
+DPI_SRC := ../dpi/axi4lite_dpi.c
 
-all: sim
+# ---- Questa flags ----------------------------------------------------
+QUESTA_WORK  := questa_work
+VLOG_FLAGS   := -sv -uvm -timescale 1ns/1ps -suppress 2583
+VSIM_FLAGS   := -uvm -sv_lib ../dpi/axi4lite_dpi \
+                +UVM_TESTNAME=$(TEST) +UVM_VERBOSITY=UVM_MEDIUM \
+                +TIMEOUT_NS=$(TIMEOUT) \
+                -do "run -all; quit -f"
+ifeq ($(WAVES),1)
+VSIM_FLAGS   += +WAVES
+endif
 
-sim:
-	$(XRUN) $(XRUN_FLAGS) -f xrun.f $(SIM_FLAGS) \
+# ---- VCS flags -------------------------------------------------------
+VCS_FLAGS    := -full64 -sverilog -ntb_opts uvm-1.2 \
+                -timescale=1ns/1ps -CFLAGS "-I$(VCS_HOME)/include"
+SIMV_FLAGS   := +UVM_TESTNAME=$(TEST) +UVM_VERBOSITY=UVM_MEDIUM \
+                +TIMEOUT_NS=$(TIMEOUT)
+
+# ---- RTL check flags -------------------------------------------------
+VLT_FLAGS    := --lint-only --sv --timing --Wall \
+                -Wno-UNUSED -Wno-DECLFILENAME
+
+.PHONY: all xcelium questa vcs \
+        waves regression rand_regress \
+        verilator_check iverilog_check iverilog_sim \
+        cov_report clean help
+
+all: xcelium
+
+# ==================================================================== #
+# XCELIUM (primary)                                                     #
+# ==================================================================== #
+xcelium:
+	$(XRUN) $(XRUN_FLAGS) $(DPI_SRC) -f xrun.f $(UVM_FLAGS) \
 	    -l $(TEST)_$(SEED).log
 
 waves:
-	$(MAKE) sim WAVES=1
+	$(MAKE) xcelium WAVES=1
 
-# Run all tests sequentially
 regression:
-	$(MAKE) sim TEST=axi4lite_smoke_test SEED=$(SEED)
-	$(MAKE) sim TEST=axi4lite_rand_test  SEED=$(SEED)
-	$(MAKE) sim TEST=axi4lite_ro_test    SEED=$(SEED)
-	$(MAKE) sim TEST=axi4lite_w1c_test   SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_smoke_test    SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_rand_test     SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_ro_test       SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_w1c_test      SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_strb_test     SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_ral_test      SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_stress_test   SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_callback_test SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_priority_test SEED=$(SEED)
 
-# Random regression with N seeds
 rand_regress:
-	@for s in $(shell seq 1 $(or $(N),5)); do \
-	    $(MAKE) sim TEST=axi4lite_rand_test SEED=$$s || exit 1; \
+	@for s in $(shell seq 1 $(N)); do \
+	    $(MAKE) xcelium TEST=axi4lite_rand_test SEED=$$s || exit 1; \
 	done
 
+cov_report:
+	imc -load xcelium.d/cov_work -execcmd "report -metrics all -out cov_report.html"
+
+# ==================================================================== #
+# QUESTA                                                                #
+# ==================================================================== #
+questa: questa_compile questa_sim
+
+questa_compile:
+	mkdir -p $(QUESTA_WORK)
+	$(VLOG) -work $(QUESTA_WORK) $(VLOG_FLAGS) -f questa.f
+	$(GCC) -shared -fPIC -o ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.c \
+	    $$($(VLOG) -q +define+QUESTA -f questa.f 2>/dev/null | grep -- -I | head -1 || echo "")
+
+questa_sim:
+	$(VSIM) -work $(QUESTA_WORK) $(VSIM_FLAGS) tb_top \
+	    -l questa_$(TEST)_$(SEED).log
+
+# ==================================================================== #
+# VCS                                                                   #
+# ==================================================================== #
+vcs: vcs_compile vcs_sim
+
+vcs_compile:
+	$(VLOGAN) $(VCS_FLAGS) -f vcs.f
+	$(GCC) -shared -fPIC -o ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.c \
+	    -I$(VCS_HOME)/include
+	$(VCS_BIN) $(VCS_FLAGS) -o simv tb_top ../dpi/axi4lite_dpi.so
+
+vcs_sim:
+	./simv $(SIMV_FLAGS) -l vcs_$(TEST)_$(SEED).log
+
+# ==================================================================== #
+# RTL CHECKS                                                            #
+# ==================================================================== #
+
+# Verilator: static lint + synthesizability check on RTL only
+verilator_check:
+	$(VERILATOR) $(VLT_FLAGS) ../rtl/axi4lite_slave.sv
+	@echo "Verilator lint: PASSED"
+
+# iverilog: compile RTL + smoke TB (no UVM) and run simulation
+iverilog_check:
+	$(IVERILOG) -g2012 -Wall \
+	    -o ../rtl_smoke.vvp \
+	    ../rtl/axi4lite_slave.sv \
+	    ../tb/top/rtl_smoke_tb.sv
+	@echo "iverilog compile: PASSED"
+
+iverilog_sim: iverilog_check
+	$(VVP) ../rtl_smoke.vvp
+	@echo "iverilog simulation complete"
+
+rtl_check: verilator_check iverilog_sim
+
+# ==================================================================== #
+# CLEAN                                                                 #
+# ==================================================================== #
 clean:
 	rm -rf xcelium.d *.shm *.log *.key *.diag INCA_libs .simvision
+	rm -rf $(QUESTA_WORK) transcript *.wlf
+	rm -rf simv simv.daidir csrc DVEfiles ucli.key
+	rm -rf cov_report.html cov_report.xml
+	rm -f ../rtl_smoke.vvp ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.o
+	rm -rf obj_dir  # verilator output
 
+# ==================================================================== #
+# HELP                                                                  #
+# ==================================================================== #
 help:
-	@echo "Targets:"
-	@echo "  sim           Run TEST (default: $(TEST)) with SEED=$(SEED)"
-	@echo "  waves         Run with waveform dump (+WAVES)"
-	@echo "  regression    Run all 4 tests"
-	@echo "  rand_regress  Random test N seeds (make rand_regress N=10)"
-	@echo "  clean         Remove sim artifacts"
+	@echo "============================================================"
+	@echo " AXI4-Lite UVM TB — Makefile targets"
+	@echo "============================================================"
+	@echo " UVM simulations:"
+	@echo "   xcelium        Primary: xrun (CDNS Xcelium)"
+	@echo "   questa         Compile + sim with Questa"
+	@echo "   vcs            Compile + sim with Synopsys VCS"
+	@echo "   waves          Xcelium with waveform dump"
+	@echo "   regression     All 9 tests, one seed"
+	@echo "   rand_regress   rand_test across N seeds (default N=5)"
+	@echo "   cov_report     Generate HTML coverage report (Xcelium)"
 	@echo ""
-	@echo "Variables:"
-	@echo "  TEST=<name>   UVM test class name"
-	@echo "  SEED=<n>      Random seed"
-	@echo "  WAVES=1       Enable waveform dump"
+	@echo " RTL checks (no simulator license needed):"
+	@echo "   verilator_check  Lint with Verilator"
+	@echo "   iverilog_check   Compile with iverilog"
+	@echo "   iverilog_sim     Compile + run smoke TB"
+	@echo "   rtl_check        Both verilator + iverilog"
+	@echo ""
+	@echo " Variables:"
+	@echo "   TEST=<classname>  UVM test (default: $(TEST))"
+	@echo "   SEED=<n>          Random seed (default: $(SEED))"
+	@echo "   WAVES=1           Enable waveform dump"
+	@echo "   N=<n>             Number of seeds for rand_regress"
+	@echo "   TIMEOUT=<ns>      Sim timeout in ns (default: $(TIMEOUT))"
+	@echo "============================================================"

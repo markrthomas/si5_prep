@@ -4,146 +4,325 @@
 package axi4lite_test_pkg;
     import uvm_pkg::*;
     `include "uvm_macros.svh"
+    import axi4lite_cfg_pkg::*;
     import axi4lite_agent_pkg::*;
+    import axi4lite_ral_pkg::*;
     import axi4lite_env_pkg::*;
     import axi4lite_seq_lib_pkg::*;
 
-    // ------------------------------------------------------------------ //
-    // Base test
-    // ------------------------------------------------------------------ //
+    // ================================================================== //
+    // Base test                                                            //
+    // ================================================================== //
     class axi4lite_base_test extends uvm_test;
         `uvm_component_utils(axi4lite_base_test)
 
-        axi4lite_env env;
+        axi4lite_env            env;
+        axi4lite_report_catcher catcher;
+        axi4lite_agent_cfg      cfg;
+
+        // Custom plusarg: +MAX_ERRORS=N
+        int unsigned max_errors = 5;
 
         function new(string name, uvm_component parent);
             super.new(name, parent);
         endfunction
 
         function void build_phase(uvm_phase phase);
+            string plusarg_val;
             super.build_phase(phase);
+
+            // Plusarg handling
+            if ($value$plusargs("MAX_ERRORS=%d", max_errors))
+                `uvm_info("BASE", $sformatf("MAX_ERRORS overridden to %0d", max_errors), UVM_NONE)
+
+            // Config object: populated with virtual interfaces from tb_top
+            cfg = axi4lite_agent_cfg::type_id::create("cfg");
+            // vif handles set in tb_top via config_db before run_test()
+            if (!uvm_config_db #(virtual axi4lite_if.driver_mp)::get(
+                    this, "", "drv_vif", cfg.drv_vif))
+                `uvm_fatal("CFG", "drv_vif not found in config_db")
+            if (!uvm_config_db #(virtual axi4lite_if.monitor_mp)::get(
+                    this, "", "mon_vif", cfg.mon_vif))
+                `uvm_fatal("CFG", "mon_vif not found in config_db")
+            uvm_config_db #(axi4lite_agent_cfg)::set(this, "env.agent", "cfg", cfg);
+
+            // Report catcher — installed globally before env is built
+            catcher           = axi4lite_report_catcher::type_id::create("catcher");
+            catcher.max_errors = max_errors;
+            uvm_report_cb::add(null, catcher);
+
             env = axi4lite_env::type_id::create("env", this);
         endfunction
 
-        // Convenience: run a sequence on the agent sequencer
+        function void end_of_elaboration_phase(uvm_phase phase);
+            // Print factory and component state
+            uvm_factory::get().print(1);
+        endfunction
+
+        function void start_of_simulation_phase(uvm_phase phase);
+            `uvm_info("BASE", $sformatf("Test '%s' starting", get_type_name()), UVM_NONE)
+        endfunction
+
+        // Convenience wrapper
         task run_seq(uvm_sequence #(axi4lite_seq_item) seq);
             seq.start(env.agent.sqr);
         endtask
+
+        task run_vseq(uvm_sequence seq);
+            seq.start(env.vseqr);
+        endtask
+
+        function void report_phase(uvm_phase phase);
+            `uvm_info("BASE", $sformatf("Error catcher caught %0d errors",
+                catcher.error_count), UVM_NONE)
+        endfunction
     endclass
 
-    // ------------------------------------------------------------------ //
-    // Smoke test: single write + readback on reg0
-    // ------------------------------------------------------------------ //
+    // ================================================================== //
+    // Smoke test                                                           //
+    // ================================================================== //
     class axi4lite_smoke_test extends axi4lite_base_test;
         `uvm_component_utils(axi4lite_smoke_test)
-
-        function new(string name, uvm_component parent);
-            super.new(name, parent);
-        endfunction
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
 
         task run_phase(uvm_phase phase);
             axi4lite_write_seq wr;
             axi4lite_read_seq  rd;
-            phase.raise_objection(this);
+            phase.raise_objection(this, "smoke_test started");
 
-            wr      = axi4lite_write_seq::type_id::create("wr");
-            wr.addr = 32'h0;
-            wr.data = 32'hA5A5_A5A5;
-            wr.strb = 4'hF;
+            wr = axi4lite_write_seq::type_id::create("wr");
+            wr.addr = 32'h0; wr.data = 32'hA5A5_A5A5; wr.strb = 4'hF;
             run_seq(wr);
 
-            rd      = axi4lite_read_seq::type_id::create("rd");
+            rd = axi4lite_read_seq::type_id::create("rd");
             rd.addr = 32'h0;
             run_seq(rd);
 
-            phase.drop_objection(this);
+            phase.drop_objection(this, "smoke_test done");
         endtask
     endclass
 
-    // ------------------------------------------------------------------ //
-    // Rand test: random register accesses
-    // ------------------------------------------------------------------ //
+    // ================================================================== //
+    // Random test                                                          //
+    // ================================================================== //
     class axi4lite_rand_test extends axi4lite_base_test;
         `uvm_component_utils(axi4lite_rand_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
 
-        function new(string name, uvm_component parent);
-            super.new(name, parent);
+        task run_phase(uvm_phase phase);
+            axi4lite_rand_seq seq;
+            phase.raise_objection(this, "rand_test started");
+            seq          = axi4lite_rand_seq::type_id::create("seq");
+            seq.num_txns = 50;
+            run_seq(seq);
+            phase.drop_objection(this, "rand_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // RO test                                                              //
+    // ================================================================== //
+    class axi4lite_ro_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_ro_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_write_seq wr;
+            axi4lite_read_seq  rd;
+            phase.raise_objection(this, "ro_test started");
+
+            wr = axi4lite_write_seq::type_id::create("wr");
+            wr.addr = 32'h8; wr.data = 32'h1234_5678; wr.strb = 4'hF;
+            run_seq(wr);
+
+            rd = axi4lite_read_seq::type_id::create("rd");
+            rd.addr = 32'h8;
+            run_seq(rd);  // scoreboard expects 0xDEAD_BEEF
+
+            phase.drop_objection(this, "ro_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // W1C + clear-on-read test                                            //
+    // ================================================================== //
+    class axi4lite_w1c_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_w1c_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_write_seq wr;
+            axi4lite_read_seq  rd;
+            phase.raise_objection(this, "w1c_test started");
+
+            // Clear lower 16 bits via W1C
+            wr = axi4lite_write_seq::type_id::create("wr1");
+            wr.addr = 32'hC; wr.data = 32'h0000_FFFF; wr.strb = 4'hF;
+            run_seq(wr);
+
+            // First read: expect 0xFFFF_0000, side-effect clears all
+            rd = axi4lite_read_seq::type_id::create("rd1");
+            rd.addr = 32'hC;
+            run_seq(rd);
+
+            // Second read: expect 0x0 (cleared on previous read)
+            rd = axi4lite_read_seq::type_id::create("rd2");
+            rd.addr = 32'hC;
+            run_seq(rd);
+
+            phase.drop_objection(this, "w1c_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // Byte-lane stress test                                                //
+    // ================================================================== //
+    class axi4lite_strb_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_strb_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_strb_seq seq;
+            phase.raise_objection(this, "strb_test started");
+            seq = axi4lite_strb_seq::type_id::create("seq");
+            run_seq(seq);
+            phase.drop_objection(this, "strb_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // RAL test — uses built-in register sequences + custom ral_seq         //
+    // ================================================================== //
+    class axi4lite_ral_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_ral_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            uvm_reg_hw_reset_seq  hw_rst_seq;
+            uvm_reg_bit_bash_seq  bit_bash;
+            axi4lite_ral_seq      ral_seq;
+            phase.raise_objection(this, "ral_test started");
+
+            // Built-in: verify all resets match configured reset values
+            hw_rst_seq = uvm_reg_hw_reset_seq::type_id::create("hw_rst_seq");
+            hw_rst_seq.model = env.regblock;
+            hw_rst_seq.start(env.agent.sqr);
+
+            // Built-in: walk every bit in RW registers
+            bit_bash       = uvm_reg_bit_bash_seq::type_id::create("bit_bash");
+            bit_bash.model = env.regblock;
+            bit_bash.start(env.agent.sqr);
+
+            // Custom RAL sequence
+            ral_seq           = axi4lite_ral_seq::type_id::create("ral_seq");
+            ral_seq.regblock  = env.regblock;
+            ral_seq.start(env.agent.sqr);
+
+            phase.drop_objection(this, "ral_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // Stress test — runs the virtual sequence                              //
+    // ================================================================== //
+    class axi4lite_stress_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_stress_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_stress_vseq vseq;
+            uvm_event done_ev = uvm_event_pool::get_global("stress_done");
+            phase.raise_objection(this, "stress_test started");
+
+            vseq        = axi4lite_stress_vseq::type_id::create("vseq");
+            vseq.rounds = 5;
+            run_vseq(vseq);
+
+            done_ev.trigger();  // signal any listener that stress is complete
+            phase.drop_objection(this, "stress_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // Factory override test — replaces seq_item with error-injection type  //
+    // ================================================================== //
+    class axi4lite_override_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_override_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        function void build_phase(uvm_phase phase);
+            // Override: every axi4lite_seq_item created via factory gets the
+            // error-injection subclass, which constrains addr outside valid range.
+            axi4lite_seq_item::type_id::set_type_override(
+                axi4lite_err_seq_item::get_type());
+            super.build_phase(phase);
         endfunction
 
         task run_phase(uvm_phase phase);
             axi4lite_rand_seq seq;
-            phase.raise_objection(this);
+            phase.raise_objection(this, "override_test started");
             seq          = axi4lite_rand_seq::type_id::create("seq");
-            seq.num_txns = 50;
+            seq.num_txns = 10;
             run_seq(seq);
-            phase.drop_objection(this);
+            // All transactions should get SLVERR; scoreboard is pre-configured
+            // to accept non-OKAY responses in this context (or count them)
+            phase.drop_objection(this, "override_test done");
         endtask
     endclass
 
-    // ------------------------------------------------------------------ //
-    // RO test: verify reg2 returns 0xDEAD_BEEF and ignores writes
-    // ------------------------------------------------------------------ //
-    class axi4lite_ro_test extends axi4lite_base_test;
-        `uvm_component_utils(axi4lite_ro_test)
+    // ================================================================== //
+    // Callback test — installs error-injection callback on driver          //
+    // ================================================================== //
+    class axi4lite_callback_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_callback_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
 
-        function new(string name, uvm_component parent);
-            super.new(name, parent);
+        function void start_of_simulation_phase(uvm_phase phase);
+            axi4lite_err_inject_cbs cb;
+            super.start_of_simulation_phase(phase);
+            cb            = axi4lite_err_inject_cbs::type_id::create("err_cb");
+            cb.inject_pct = 30;
+            uvm_callbacks #(axi4lite_driver, axi4lite_drv_cbs)::add(
+                env.agent.drv, cb);
+            `uvm_info("CB_TEST", "Error-injection callback registered", UVM_NONE)
         endfunction
 
         task run_phase(uvm_phase phase);
-            axi4lite_write_seq wr;
-            axi4lite_read_seq  rd;
-            phase.raise_objection(this);
-
-            // Write to RO register (should be silently ignored)
-            wr      = axi4lite_write_seq::type_id::create("wr");
-            wr.addr = 32'h8;
-            wr.data = 32'hDEAD_0000;
-            wr.strb = 4'hF;
-            run_seq(wr);
-
-            // Read back — scoreboard expects 0xDEAD_BEEF
-            rd      = axi4lite_read_seq::type_id::create("rd");
-            rd.addr = 32'h8;
-            run_seq(rd);
-
-            phase.drop_objection(this);
+            axi4lite_rand_seq seq;
+            phase.raise_objection(this, "callback_test started");
+            seq          = axi4lite_rand_seq::type_id::create("seq");
+            seq.num_txns = 30;
+            run_seq(seq);
+            phase.drop_objection(this, "callback_test done");
         endtask
     endclass
 
-    // ------------------------------------------------------------------ //
-    // W1C test: verify reg3 clears bits on write-1 and clears on read
-    // ------------------------------------------------------------------ //
-    class axi4lite_w1c_test extends axi4lite_base_test;
-        `uvm_component_utils(axi4lite_w1c_test)
-
-        function new(string name, uvm_component parent);
-            super.new(name, parent);
-        endfunction
+    // ================================================================== //
+    // Priority test — demonstrates sequencer lock/grab                    //
+    // ================================================================== //
+    class axi4lite_priority_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_priority_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
 
         task run_phase(uvm_phase phase);
-            axi4lite_write_seq wr;
-            axi4lite_read_seq  rd;
-            phase.raise_objection(this);
+            axi4lite_priority_seq prio;
+            axi4lite_rand_seq     bg;
+            phase.raise_objection(this, "priority_test started");
 
-            // Clear lower 16 bits via write-1
-            wr      = axi4lite_write_seq::type_id::create("wr1");
-            wr.addr = 32'hC;
-            wr.data = 32'h0000_FFFF;
-            wr.strb = 4'hF;
-            run_seq(wr);
+            // Start background random traffic in a fork
+            bg          = axi4lite_rand_seq::type_id::create("bg");
+            bg.num_txns = 20;
+            fork
+                bg.start(env.agent.sqr);
+            join_none
 
-            // First read: expect 0xFFFF_0000, also clears remaining bits
-            rd      = axi4lite_read_seq::type_id::create("rd1");
-            rd.addr = 32'hC;
-            run_seq(rd);
+            // Priority sequence grabs the sequencer exclusively
+            prio = axi4lite_priority_seq::type_id::create("prio");
+            prio.start(env.agent.sqr);
 
-            // Second read: expect 0x0000_0000 (cleared on previous read)
-            rd      = axi4lite_read_seq::type_id::create("rd2");
-            rd.addr = 32'hC;
-            run_seq(rd);
-
-            phase.drop_objection(this);
+            // Wait for background to finish
+            wait fork;
+            phase.drop_objection(this, "priority_test done");
         endtask
     endclass
 

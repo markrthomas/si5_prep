@@ -1,124 +1,223 @@
-// AXI4-Lite slave: 4 x 32-bit registers at 0x00–0x0C
-// REG0 = read/write, REG1 = read/write, REG2 = read-only status, REG3 = write-clears on read
+// AXI4-Lite slave: four 32-bit registers
+//   REG0 (0x00): R/W
+//   REG1 (0x04): R/W
+//   REG2 (0x08): RO, reset=0xDEAD_BEEF
+//   REG3 (0x0C): W1C (write-1 clears bits) + RC (clear on read)
+//                Write priority over clear-on-read when both occur simultaneously.
 module axi4lite_slave #(
-    parameter ADDR_W = 32,
-    parameter DATA_W = 32
+    parameter int ADDR_W = 32,
+    parameter int DATA_W = 32
 )(
-    input  logic                 aclk,
-    input  logic                 aresetn,
+    input  logic                    aclk,
+    input  logic                    aresetn,
 
-    // Write address channel
-    input  logic [ADDR_W-1:0]    awaddr,
-    input  logic [2:0]           awprot,
-    input  logic                 awvalid,
-    output logic                 awready,
+    input  logic [ADDR_W-1:0]       awaddr,
+    input  logic [2:0]              awprot,
+    input  logic                    awvalid,
+    output logic                    awready,
 
-    // Write data channel
-    input  logic [DATA_W-1:0]    wdata,
-    input  logic [DATA_W/8-1:0]  wstrb,
-    input  logic                 wvalid,
-    output logic                 wready,
+    input  logic [DATA_W-1:0]       wdata,
+    input  logic [DATA_W/8-1:0]     wstrb,
+    input  logic                    wvalid,
+    output logic                    wready,
 
-    // Write response channel
-    output logic [1:0]           bresp,
-    output logic                 bvalid,
-    input  logic                 bready,
+    output logic [1:0]              bresp,
+    output logic                    bvalid,
+    input  logic                    bready,
 
-    // Read address channel
-    input  logic [ADDR_W-1:0]    araddr,
-    input  logic [2:0]           arprot,
-    input  logic                 arvalid,
-    output logic                 arready,
+    input  logic [ADDR_W-1:0]       araddr,
+    input  logic [2:0]              arprot,
+    input  logic                    arvalid,
+    output logic                    arready,
 
-    // Read data channel
-    output logic [DATA_W-1:0]    rdata,
-    output logic [1:0]           rresp,
-    output logic                 rvalid,
-    input  logic                 rready
+    output logic [DATA_W-1:0]       rdata,
+    output logic [1:0]              rresp,
+    output logic                    rvalid,
+    input  logic                    rready
 );
 
-    localparam OKAY   = 2'b00;
-    localparam SLVERR = 2'b10;
+    localparam int STRB_W = DATA_W / 8;
+    localparam logic [1:0]        OKAY      = 2'b00;
+    localparam logic [1:0]        SLVERR    = 2'b10;
+    localparam logic [DATA_W-1:0] REG2_RST  = 32'hDEAD_BEEF;
 
-    logic [DATA_W-1:0] reg0, reg1, reg2_ro, reg3_w1c;
+    // ------------------------------------------------------------------ //
+    // Write-path FSM                                                       //
+    // ------------------------------------------------------------------ //
+    typedef enum logic [1:0] {
+        WS_IDLE,   // ready to accept AW and/or W
+        WS_AW,     // AW received, waiting for W
+        WS_W,      // W received, waiting for AW
+        WS_RESP    // sending B response
+    } wr_state_e;
 
-    // Write path
-    logic aw_latched;
-    logic [ADDR_W-1:0] aw_addr_lat;
+    // ------------------------------------------------------------------ //
+    // Read-path FSM                                                        //
+    // ------------------------------------------------------------------ //
+    typedef enum logic {
+        RS_IDLE,
+        RS_DATA
+    } rd_state_e;
 
+    wr_state_e wr_state;
+    rd_state_e rd_state;
+
+    logic [ADDR_W-1:0]   wr_addr_lat;
+    logic [DATA_W-1:0]   wr_data_lat;
+    logic [STRB_W-1:0]   wr_strb_lat;
+
+    // Registers
+    logic [DATA_W-1:0] reg0, reg1, reg3;
+
+    // ------------------------------------------------------------------ //
+    // Combinatorial write-fire: pulses for one cycle when a write commits  //
+    // Used for priority resolution: write > clear-on-read on reg3.        //
+    // ------------------------------------------------------------------ //
+    logic             wr_fire;
+    logic [ADDR_W-1:0] wr_fire_addr;
+    logic [DATA_W-1:0] wr_fire_data;
+    logic [STRB_W-1:0] wr_fire_strb;
+
+    always_comb begin
+        wr_fire      = 1'b0;
+        wr_fire_addr = '0;
+        wr_fire_data = '0;
+        wr_fire_strb = '0;
+        case (wr_state)
+            WS_IDLE: if (awvalid && wvalid) begin
+                wr_fire = 1'b1; wr_fire_addr = awaddr;
+                wr_fire_data = wdata; wr_fire_strb = wstrb;
+            end
+            WS_AW: if (wvalid) begin
+                wr_fire = 1'b1; wr_fire_addr = wr_addr_lat;
+                wr_fire_data = wdata; wr_fire_strb = wstrb;
+            end
+            WS_W: if (awvalid) begin
+                wr_fire = 1'b1; wr_fire_addr = awaddr;
+                wr_fire_data = wr_data_lat; wr_fire_strb = wr_strb_lat;
+            end
+            default: ;
+        endcase
+    end
+
+    // ------------------------------------------------------------------ //
+    // Combined sequential logic                                            //
+    // Single always_ff avoids multiple-driver issues on reg3.             //
+    // Read FSM section executes first (lower priority on reg3);           //
+    // write section executes second — its NBA wins on reg3 if both fire.  //
+    // ------------------------------------------------------------------ //
     always_ff @(posedge aclk or negedge aresetn) begin
         if (!aresetn) begin
+            wr_state    <= WS_IDLE;
+            rd_state    <= RS_IDLE;
             awready     <= 1'b1;
             wready      <= 1'b1;
             bvalid      <= 1'b0;
             bresp       <= OKAY;
-            aw_latched  <= 1'b0;
-            aw_addr_lat <= '0;
+            arready     <= 1'b1;
+            rvalid      <= 1'b0;
+            rdata       <= '0;
+            rresp       <= OKAY;
+            wr_addr_lat <= '0;
+            wr_data_lat <= '0;
+            wr_strb_lat <= '0;
             reg0        <= '0;
             reg1        <= '0;
-            reg2_ro     <= 32'hDEAD_BEEF;
-            reg3_w1c    <= 32'hFFFF_FFFF;
+            reg3        <= '1;
         end else begin
-            // Accept address
-            if (awvalid && awready) begin
-                aw_addr_lat <= awaddr;
-                aw_latched  <= 1'b1;
-                awready     <= 1'b0;
-            end
 
-            // Accept data and write
-            if (wvalid && wready && aw_latched) begin
-                wready     <= 1'b0;
-                aw_latched <= 1'b0;
-                awready    <= 1'b1;
-
-                case (aw_addr_lat[3:2])
-                    2'd0: for (int i=0;i<DATA_W/8;i++) if (wstrb[i]) reg0[i*8+:8] <= wdata[i*8+:8];
-                    2'd1: for (int i=0;i<DATA_W/8;i++) if (wstrb[i]) reg1[i*8+:8] <= wdata[i*8+:8];
-                    2'd2: /* read-only, ignore */ ;
-                    2'd3: for (int i=0;i<DATA_W/8;i++) if (wstrb[i]) reg3_w1c[i*8+:8] <= reg3_w1c[i*8+:8] & ~wdata[i*8+:8];
-                endcase
-
-                bvalid <= 1'b1;
-                bresp  <= OKAY;
-            end else if (!aw_latched) begin
-                wready <= 1'b1;
-            end
-
-            if (bvalid && bready) begin
-                bvalid <= 1'b0;
-            end
-        end
-    end
-
-    // Read path
-    always_ff @(posedge aclk or negedge aresetn) begin
-        if (!aresetn) begin
-            arready <= 1'b1;
-            rvalid  <= 1'b0;
-            rdata   <= '0;
-            rresp   <= OKAY;
-        end else begin
-            if (arvalid && arready) begin
-                arready <= 1'b0;
-                rvalid  <= 1'b1;
-                rresp   <= OKAY;
-                case (araddr[3:2])
-                    2'd0: rdata <= reg0;
-                    2'd1: rdata <= reg1;
-                    2'd2: rdata <= reg2_ro;
-                    2'd3: begin
-                        rdata    <= reg3_w1c;
-                        reg3_w1c <= '0;  // clear on read
+            // ---- Read FSM (lower priority on reg3) ----
+            case (rd_state)
+                RS_IDLE: begin
+                    if (arvalid && arready) begin
+                        arready  <= 1'b0;
+                        rvalid   <= 1'b1;
+                        rresp    <= OKAY;
+                        case (araddr[3:2])
+                            2'd0: rdata <= reg0;
+                            2'd1: rdata <= reg1;
+                            2'd2: rdata <= REG2_RST;
+                            2'd3: begin
+                                rdata <= reg3;
+                                reg3  <= '0;   // clear-on-read; write FSM overrides below
+                            end
+                            default: begin rdata <= '0; rresp <= SLVERR; end
+                        endcase
+                        rd_state <= RS_DATA;
                     end
-                    default: begin rdata <= '0; rresp <= SLVERR; end
-                endcase
+                end
+                RS_DATA: begin
+                    if (rvalid && rready) begin
+                        rvalid   <= 1'b0;
+                        arready  <= 1'b1;
+                        rd_state <= RS_IDLE;
+                    end
+                end
+                default: rd_state <= RS_IDLE;
+            endcase
+
+            // ---- Write FSM ----
+            case (wr_state)
+                WS_IDLE: begin
+                    if (awvalid && wvalid) begin
+                        // Both channels present simultaneously
+                        awready  <= 1'b0;
+                        wready   <= 1'b0;
+                        bvalid   <= 1'b1;
+                        bresp    <= (awaddr[ADDR_W-1:4] != '0) ? SLVERR : OKAY;
+                        wr_state <= WS_RESP;
+                    end else if (awvalid) begin
+                        awready     <= 1'b0;
+                        wr_addr_lat <= awaddr;
+                        wr_state    <= WS_AW;
+                    end else if (wvalid) begin
+                        wready      <= 1'b0;
+                        wr_data_lat <= wdata;
+                        wr_strb_lat <= wstrb;
+                        wr_state    <= WS_W;
+                    end
+                end
+                WS_AW: begin
+                    if (wvalid) begin
+                        wready   <= 1'b0;
+                        bvalid   <= 1'b1;
+                        bresp    <= (wr_addr_lat[ADDR_W-1:4] != '0) ? SLVERR : OKAY;
+                        wr_state <= WS_RESP;
+                    end
+                end
+                WS_W: begin
+                    if (awvalid) begin
+                        awready  <= 1'b0;
+                        bvalid   <= 1'b1;
+                        bresp    <= (awaddr[ADDR_W-1:4] != '0) ? SLVERR : OKAY;
+                        wr_state <= WS_RESP;
+                    end
+                end
+                WS_RESP: begin
+                    if (bvalid && bready) begin
+                        bvalid   <= 1'b0;
+                        awready  <= 1'b1;
+                        wready   <= 1'b1;
+                        wr_state <= WS_IDLE;
+                    end
+                end
+                default: wr_state <= WS_IDLE;
+            endcase
+
+            // ---- Register updates (write has higher priority on reg3) ----
+            if (wr_fire && (wr_fire_addr[ADDR_W-1:4] == '0)) begin
+                for (int i = 0; i < STRB_W; i++) begin
+                    if (wr_fire_strb[i]) begin
+                        case (wr_fire_addr[3:2])
+                            2'd0: reg0[i*8+:8] <= wr_fire_data[i*8+:8];
+                            2'd1: reg1[i*8+:8] <= wr_fire_data[i*8+:8];
+                            2'd2: ;  // RO
+                            2'd3: reg3[i*8+:8] <= reg3[i*8+:8] & ~wr_fire_data[i*8+:8];
+                        endcase
+                    end
+                end
             end
 
-            if (rvalid && rready) begin
-                rvalid  <= 1'b0;
-                arready <= 1'b1;
-            end
         end
     end
 
