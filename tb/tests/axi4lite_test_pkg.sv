@@ -417,5 +417,62 @@ package axi4lite_test_pkg;
         endtask
     endclass
 
+    // ================================================================== //
+    // Back-pressure test — §2.5.1                                        //
+    // Configures BP_RANDOM on B-channel and BP_NEVER_READY on R-channel, //
+    // then drives mixed traffic to exercise the back-pressure driver     //
+    // tasks (handle_b_channel / handle_r_channel).                       //
+    // ================================================================== //
+    class axi4lite_backpressure_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_backpressure_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        function void build_phase(uvm_phase phase);
+            super.build_phase(phase);
+            // Modify cfg after super creates it; env.agent.drv reads at run-time
+            cfg.bready_mode        = BP_RANDOM;
+            cfg.rready_mode        = BP_NEVER_READY;
+            cfg.bp_deassert_cycles = 4;
+        endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_bp_seq bp;
+            phase.raise_objection(this, "backpressure_test started");
+            bp = axi4lite_bp_seq::type_id::create("bp");
+            bp.num_txns = 40;
+            run_vseq(bp);
+            phase.drop_objection(this, "backpressure_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
+    // Protocol error injection test — §2.5.2                             //
+    // Installs axi4lite_proto_err_cbs to randomly inject glitch delays   //
+    // or wstrb corruption, demonstrating class-scope enum typedef and    //
+    // dist constraint.                                                    //
+    // ================================================================== //
+    class axi4lite_proto_err_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_proto_err_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        function void start_of_simulation_phase(uvm_phase phase);
+            axi4lite_proto_err_cbs cb;
+            super.start_of_simulation_phase(phase);
+            cb = axi4lite_proto_err_cbs::type_id::create("proto_cb");
+            uvm_callbacks #(axi4lite_driver, axi4lite_drv_cbs)::add(
+                env.agent.drv, cb);
+            `uvm_info("PROTO_TEST", "Protocol-error callback registered", UVM_NONE)
+        endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_rand_seq seq;
+            phase.raise_objection(this, "proto_err_test started");
+            seq          = axi4lite_rand_seq::type_id::create("seq");
+            seq.num_txns = 40;
+            run_seq(seq);
+            phase.drop_objection(this, "proto_err_test done");
+        endtask
+    endclass
+
 endpackage
 `endif

@@ -187,10 +187,8 @@ package axi4lite_agent_pkg;
             while (!vif.driver_cb.wready) @(vif.driver_cb);
             vif.driver_cb.wvalid <= 0;
 
-            // B response
-            while (!vif.driver_cb.bvalid) @(vif.driver_cb);
-            rsp.resp = vif.driver_cb.bresp;
-            @(vif.driver_cb);
+            // B response — back-pressure policy from cfg
+            handle_b_channel(rsp);
         endtask
 
         task do_read(input axi4lite_seq_item req, inout axi4lite_seq_item rsp);
@@ -205,10 +203,88 @@ package axi4lite_agent_pkg;
             while (!vif.driver_cb.arready) @(vif.driver_cb);
             vif.driver_cb.arvalid <= 0;
 
-            while (!vif.driver_cb.rvalid) @(vif.driver_cb);
-            rsp.data = vif.driver_cb.rdata;
-            rsp.resp = vif.driver_cb.rresp;
-            @(vif.driver_cb);
+            // R response — back-pressure policy from cfg
+            handle_r_channel(rsp);
+        endtask
+
+        task handle_b_channel(inout axi4lite_seq_item rsp);
+            case (cfg.bready_mode)
+                BP_ALWAYS_READY: begin
+                    vif.driver_cb.bready <= 1;
+                    while (!vif.driver_cb.bvalid) @(vif.driver_cb);
+                    rsp.resp = vif.driver_cb.bresp;
+                    @(vif.driver_cb);
+                end
+                BP_RANDOM: begin
+                    forever begin
+                        vif.driver_cb.bready <= bit'($urandom() & 1);
+                        @(vif.driver_cb);
+                        if (vif.driver_cb.bvalid && vif.driver_cb.bready) begin
+                            rsp.resp = vif.driver_cb.bresp;
+                            vif.driver_cb.bready <= 1;
+                            @(vif.driver_cb);
+                            break;
+                        end
+                    end
+                end
+                BP_NEVER_READY: begin
+                    vif.driver_cb.bready <= 0;
+                    @(vif.driver_cb);
+                    while (!vif.driver_cb.bvalid) @(vif.driver_cb);
+                    repeat (cfg.bp_deassert_cycles) @(vif.driver_cb);
+                    vif.driver_cb.bready <= 1;
+                    @(vif.driver_cb);
+                    rsp.resp = vif.driver_cb.bresp;
+                    @(vif.driver_cb);
+                end
+                default: begin
+                    while (!vif.driver_cb.bvalid) @(vif.driver_cb);
+                    rsp.resp = vif.driver_cb.bresp;
+                    @(vif.driver_cb);
+                end
+            endcase
+        endtask
+
+        task handle_r_channel(inout axi4lite_seq_item rsp);
+            case (cfg.rready_mode)
+                BP_ALWAYS_READY: begin
+                    vif.driver_cb.rready <= 1;
+                    while (!vif.driver_cb.rvalid) @(vif.driver_cb);
+                    rsp.data = vif.driver_cb.rdata;
+                    rsp.resp = vif.driver_cb.rresp;
+                    @(vif.driver_cb);
+                end
+                BP_RANDOM: begin
+                    forever begin
+                        vif.driver_cb.rready <= bit'($urandom() & 1);
+                        @(vif.driver_cb);
+                        if (vif.driver_cb.rvalid && vif.driver_cb.rready) begin
+                            rsp.data = vif.driver_cb.rdata;
+                            rsp.resp = vif.driver_cb.rresp;
+                            vif.driver_cb.rready <= 1;
+                            @(vif.driver_cb);
+                            break;
+                        end
+                    end
+                end
+                BP_NEVER_READY: begin
+                    vif.driver_cb.rready <= 0;
+                    @(vif.driver_cb);
+                    while (!vif.driver_cb.rvalid) @(vif.driver_cb);
+                    repeat (cfg.bp_deassert_cycles) @(vif.driver_cb);
+                    vif.driver_cb.rready <= 1;
+                    @(vif.driver_cb);
+                    rsp.data = vif.driver_cb.rdata;
+                    rsp.resp = vif.driver_cb.rresp;
+                    @(vif.driver_cb);
+                end
+                default: begin
+                    while (!vif.driver_cb.rvalid) @(vif.driver_cb);
+                    rsp.data = vif.driver_cb.rdata;
+                    rsp.resp = vif.driver_cb.rresp;
+                    @(vif.driver_cb);
+                end
+            endcase
         endtask
     endclass
 

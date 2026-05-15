@@ -384,7 +384,7 @@ subscriber pattern, SLA assertion via `uvm_warning`
 
 ---
 
-### 2.5 Driver Enhancement: Back-Pressure & Protocol Error Injection  *(P2 — 1 day)*
+### 2.5 Driver Enhancement: Back-Pressure & Protocol Error Injection  *(P2 — 1 day)* ✓ DONE
 
 #### 2.5.1 Back-Pressure Control
 

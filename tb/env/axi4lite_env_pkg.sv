@@ -39,6 +39,60 @@ package axi4lite_env_pkg;
     endclass
 
     // ================================================================== //
+    // Protocol error injection callback — §2.5.2                         //
+    // Demonstrates: class-scope typedef enum, dist constraint on enum.   //
+    // Randomly injects extended delays or wstrb corruption on writes.    //
+    // ================================================================== //
+    class axi4lite_proto_err_cbs extends axi4lite_drv_cbs;
+        `uvm_object_utils(axi4lite_proto_err_cbs)
+
+        // Class-scope typedef — enum type is private to this class
+        typedef enum bit [1:0] {
+            ERR_NONE    = 2'b00,   // normal transaction
+            ERR_GLITCH  = 2'b01,   // inject extended idle between transactions
+            ERR_CORRUPT = 2'b10    // corrupt wstrb on writes
+        } proto_err_e;
+
+        rand proto_err_e inject_err;
+
+        // dist constraint: 60% none, 30% glitch, 10% corrupt
+        constraint c_err_dist {
+            inject_err dist {
+                ERR_NONE    := 60,
+                ERR_GLITCH  := 30,
+                ERR_CORRUPT := 10
+            };
+        }
+
+        function new(string name = "axi4lite_proto_err_cbs");
+            super.new(name);
+        endfunction
+
+        virtual task pre_drive(axi4lite_seq_item item);
+            if (!this.randomize()) `uvm_fatal("PROTO_CB", "Randomize failed")
+            case (inject_err)
+                ERR_NONE: ;
+                ERR_GLITCH: begin
+                    item.inject_delay.rand_mode(0);
+                    item.inject_delay = $urandom_range(5, 15);
+                    `uvm_info("PROTO_CB", $sformatf(
+                        "ERR_GLITCH: delay=%0d  %s",
+                        item.inject_delay, item.convert2string()), UVM_HIGH)
+                end
+                ERR_CORRUPT: begin
+                    if (item.access == UVM_WRITE) begin
+                        item.strb.rand_mode(0);
+                        item.strb = 4'hA;   // partial-lane pattern
+                        `uvm_info("PROTO_CB", $sformatf(
+                            "ERR_CORRUPT: strb→0xA  addr=0x%08h", item.addr), UVM_HIGH)
+                    end
+                end
+                default: ;
+            endcase
+        endtask
+    endclass
+
+    // ================================================================== //
     // Report catcher — counts UVM_ERRORs and suppresses repeated messages //
     // ================================================================== //
     class axi4lite_report_catcher extends uvm_report_catcher;

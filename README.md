@@ -59,7 +59,9 @@ tb/
                            smoke / rand / ro / w1c / strb / ral (hw_reset_seq,
                            bit_bash_seq) / stress (vseq) / override (type_override) /
                            callback / priority / coverage ($get_coverage CDV loop) /
-                           perf (SLA latency) / lib (uvm_sequence_library) tests
+                           perf (SLA latency) / lib (uvm_sequence_library) /
+                           backpressure (BP_RANDOM+BP_NEVER_READY) /
+                           proto_err (class-scope enum, dist constraint) tests
   top/
     tb_top.sv              DPI import, SVA bind, config_db wiring, VCD/SHM waves,
                            timeout guard
@@ -90,6 +92,7 @@ sim/
 | Phases         | build, connect, start_of_sim, end_of_elab, run, extract, report         |
 | Coverage       | Covergroup with `cross`, `ignore_bins`, `get_inst_coverage()`, timing coverpoints, `$get_coverage()` CDV loop |
 | Performance    | `uvm_subscriber` SLA monitor, `$realtime` latency capture, `config_db`-configurable thresholds |
+| Back-pressure  | `bp_mode_e` enum, `handle_b_channel`/`handle_r_channel` driver tasks, `BP_ALWAYS_READY`/`BP_RANDOM`/`BP_NEVER_READY` |
 
 ## SystemVerilog features demonstrated
 
@@ -103,6 +106,8 @@ sim/
 | `solve...before`       | `axi4lite_seq_item` constraint                |
 | `rand_mode()`          | `axi4lite_err_inject_cbs`                     |
 | `randsequence`         | `axi4lite_directed_seq`                       |
+| Class-scope `typedef enum` | `axi4lite_proto_err_cbs` (`proto_err_e`)  |
+| `dist` constraint      | `axi4lite_proto_err_cbs.c_err_dist`           |
 | Dynamic arrays/queues  | scoreboard (`txn_log` assoc array, `strb_vals` queue) |
 | `$cast`                | RAL adapter `bus2reg`                         |
 | `fork-join{_any,_none}`| monitor, stress vseq, priority test           |
@@ -120,7 +125,7 @@ make xcelium
 # Specific test + seed
 make xcelium TEST=axi4lite_rand_test SEED=42
 
-# All 12 tests
+# All 14 tests
 make regression
 
 # Random test across 10 seeds
@@ -164,4 +169,6 @@ make cov_report
 | `axi4lite_priority_test`    | Sequencer lock/grab with background traffic       |
 | `axi4lite_coverage_test`    | CDV loop: `$get_coverage()` until 90% goal        |
 | `axi4lite_perf_test`        | SLA latency tracking via `axi4lite_perf_monitor`  |
-| `axi4lite_lib_test`         | `uvm_sequence_library` random selection (20–40 sequences) |
+| `axi4lite_lib_test`         | `uvm_sequence_library` random selection (20–40 sequences)   |
+| `axi4lite_backpressure_test` | `BP_RANDOM` on B-channel + `BP_NEVER_READY` on R-channel    |
+| `axi4lite_proto_err_test`   | Class-scope enum typedef + `dist` constraint; glitch/corrupt injection |

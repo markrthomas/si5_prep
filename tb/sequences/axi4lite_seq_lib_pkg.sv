@@ -7,6 +7,7 @@ package axi4lite_seq_lib_pkg;
     import axi4lite_agent_pkg::*;
     import axi4lite_ral_pkg::*;
     import axi4lite_env_pkg::*;
+    import axi4lite_cfg_pkg::*;
     import axi4lite_corner_seqs_pkg::*;
 
     // ================================================================== //
@@ -334,6 +335,45 @@ package axi4lite_seq_lib_pkg;
             end
 
             `uvm_info("STRESS", $sformatf("Stress vseq done after %0d rounds", rounds), UVM_MEDIUM)
+        endtask
+    endclass
+
+    // ================================================================== //
+    // Back-pressure virtual sequence — §2.5.1                            //
+    // Reads back-pressure cfg for logging, then drives mixed traffic to  //
+    // exercise handle_b_channel / handle_r_channel in the driver.        //
+    // The bp_mode is configured by the test on cfg before run_phase.    //
+    // ================================================================== //
+    class axi4lite_bp_seq extends axi4lite_vseq_base;
+        `uvm_object_utils(axi4lite_bp_seq)
+
+        int unsigned num_txns = 30;
+
+        function new(string name = "axi4lite_bp_seq"); super.new(name); endfunction
+
+        task body();
+            axi4lite_agent_cfg cfg;
+            axi4lite_rand_seq  rseq;
+            axi4lite_wr_rd_seq wrrd;
+
+            // Log bp mode — demonstrates config_db lookup from sequence context
+            if (uvm_config_db #(axi4lite_agent_cfg)::get(
+                    p_sequencer, "", "cfg", cfg))
+                `uvm_info("BP_SEQ", $sformatf(
+                    "bready_mode=%s  rready_mode=%s  bp_deassert=%0d",
+                    cfg.bready_mode.name(), cfg.rready_mode.name(),
+                    cfg.bp_deassert_cycles), UVM_MEDIUM)
+            else
+                `uvm_warning("BP_SEQ", "cfg not found in config_db")
+
+            rseq = axi4lite_rand_seq::type_id::create("rseq");
+            rseq.num_txns = num_txns;
+            start_on_axi(rseq);
+
+            wrrd = axi4lite_wr_rd_seq::type_id::create("wrrd");
+            start_on_axi(wrrd);
+
+            `uvm_info("BP_SEQ", "Back-pressure traffic complete", UVM_MEDIUM)
         endtask
     endclass
 

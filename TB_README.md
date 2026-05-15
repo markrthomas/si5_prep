@@ -36,6 +36,7 @@ and the specific SV/UVM features each piece demonstrates.
    - 9.4 [Coverage Collector](#94-coverage-collector--axi4lite_coverage)
    - 9.5 [Performance Monitor](#95-performance-monitor--axi4lite_perf_monitor)
    - 9.6 [Environment](#96-environment--axi4lite_env)
+   - 9.7 [Protocol Error Injection Callback](#97-protocol-error-injection-callback--axi4lite_proto_err_cbs)
 10. [Corner-Case Sequences — `axi4lite_corner_seqs_pkg`](#10-corner-case-sequences--axi4lite_corner_seqs_pkg)
     - 10.1 [OOB Address Sequence](#101-oob-address-sequence--axi4lite_oob_addr_seq)
     - 10.2 [AW-Before-W Sequence](#102-aw-before-w-sequence--axi4lite_aw_before_w_seq)
@@ -55,6 +56,7 @@ and the specific SV/UVM features each piece demonstrates.
     - 11.10 [RAL Sequence](#1110-ral-sequence--axi4lite_ral_seq)
     - 11.11 [Virtual Sequence Base](#1111-virtual-sequence-base--axi4lite_vseq_base)
     - 11.12 [Stress Virtual Sequence](#1112-stress-virtual-sequence--axi4lite_stress_vseq)
+    - 11.13 [Back-Pressure Virtual Sequence](#1113-back-pressure-virtual-sequence--axi4lite_bp_seq)
 12. [Test Package — `axi4lite_test_pkg`](#12-test-package--axi4lite_test_pkg)
 13. [TB Top — `tb_top`](#13-tb-top--tb_top)
 14. [DPI-C Golden Model — `axi4lite_dpi.c`](#14-dpi-c-golden-model--axi4lite_dpic)
@@ -242,6 +244,18 @@ by the agent, which then re-broadcasts it to its children.
 | `has_callbacks` | `bit` | 1 | Callback enable flag (informational) |
 | `resp_timeout_cycles` | `int unsigned` | 100 | SVA assertion timeout (not currently plumbed to SVA) |
 | `drv_idle_cycles` | `int unsigned` | 2 | Idle cycles injected by driver between transactions (not yet used) |
+| `bready_mode` | `bp_mode_e` | `BP_ALWAYS_READY` | Back-pressure policy for B channel: `BP_ALWAYS_READY` / `BP_RANDOM` / `BP_NEVER_READY` |
+| `rready_mode` | `bp_mode_e` | `BP_ALWAYS_READY` | Back-pressure policy for R channel |
+| `bp_deassert_cycles` | `int unsigned` | 3 | Extra stall cycles after `bvalid`/`rvalid` asserts in `BP_NEVER_READY` mode |
+
+The `bp_mode_e` enum is defined at package scope in `axi4lite_cfg_pkg`:
+```systemverilog
+typedef enum bit [1:0] {
+    BP_ALWAYS_READY = 2'b00,  // ready permanently asserted (original behavior)
+    BP_RANDOM       = 2'b01,  // random per-cycle bready/rready toggle
+    BP_NEVER_READY  = 2'b10   // hold deasserted until bvalid/rvalid, then delay
+} bp_mode_e;
+```
 
 All fields except the vif handles are registered with `uvm_field_*` macros, so
 they participate in `print()`, `copy()`, and `compare()` automatically.
@@ -412,11 +426,8 @@ forever:
 3. Advances one clocking-block cycle.
 4. Polls `awready`; de-asserts `awvalid` on handshake.
 5. Polls `wready`; de-asserts `wvalid` on handshake.
-6. Polls `bvalid`; captures `bresp` into `rsp.resp`.
-7. Advances one more cycle (B response consumed).
-
-`bready` is held permanently asserted (the driver does not model back-pressure on
-the B channel — see PLAN.md §2.5 for the planned enhancement).
+6. Calls `handle_b_channel(rsp)` to apply the configured `bready_mode` policy
+   and capture `rsp.resp` once the B handshake completes.
 
 #### `do_read(req, rsp)`
 
@@ -424,10 +435,22 @@ the B channel — see PLAN.md §2.5 for the planned enhancement).
 2. Drives `araddr`, `arprot`, `arvalid`.
 3. Advances one cycle.
 4. Polls `arready`; de-asserts `arvalid`.
-5. Polls `rvalid`; captures `rdata` into `rsp.data`, `rresp` into `rsp.resp`.
-6. Advances one more cycle.
+5. Calls `handle_r_channel(rsp)` to apply the configured `rready_mode` policy
+   and capture `rsp.data` and `rsp.resp` once the R handshake completes.
 
-`rready` is held permanently asserted.
+#### `handle_b_channel(rsp)` / `handle_r_channel(rsp)`
+
+Policy dispatch based on `cfg.bready_mode` / `cfg.rready_mode`:
+
+| Mode | Behavior |
+|---|---|
+| `BP_ALWAYS_READY` | Asserts `bready`/`rready`=1, waits for `bvalid`/`rvalid`, captures response, advances one cycle |
+| `BP_RANDOM` | Toggles `bready`/`rready` randomly each cycle; detects handshake when both are 1; restores to 1 on exit |
+| `BP_NEVER_READY` | Deasserts `bready`/`rready`=0 immediately; waits one cycle for deassertion to take effect; waits for `bvalid`/`rvalid`; stalls `bp_deassert_cycles` extra cycles; asserts ready=1; captures response |
+
+The back-pressure policy is read from `cfg` at run-time in each channel task, so
+the test can modify `cfg.bready_mode` between transactions (or set it before
+`run_phase` in `build_phase`).
 
 #### `idle_bus()`
 
@@ -1026,6 +1049,63 @@ expected hierarchy was built.
 
 ---
 
+### 9.7 Protocol Error Injection Callback — `axi4lite_proto_err_cbs`
+
+`extends axi4lite_drv_cbs`
+
+A concrete callback used by `axi4lite_proto_err_test` to randomly inject
+protocol variations during driver transactions. Demonstrates two §2.5.2 features:
+**class-scope enum typedef** and **`dist` constraint on an enum field**.
+
+#### Class-scope typedef
+
+```systemverilog
+class axi4lite_proto_err_cbs extends axi4lite_drv_cbs;
+    typedef enum bit [1:0] {
+        ERR_NONE    = 2'b00,
+        ERR_GLITCH  = 2'b01,
+        ERR_CORRUPT = 2'b10
+    } proto_err_e;
+    rand proto_err_e inject_err;
+    ...
+endclass
+```
+
+The `typedef` is inside the class body — `proto_err_e` is only visible within
+the class. This is legal in SystemVerilog and contrasts with the package-scope
+`bp_mode_e` in `axi4lite_cfg_pkg`, demonstrating both scoping rules.
+
+#### `dist` constraint
+
+```systemverilog
+constraint c_err_dist {
+    inject_err dist {
+        ERR_NONE    := 60,
+        ERR_GLITCH  := 30,
+        ERR_CORRUPT := 10
+    };
+}
+```
+
+`dist` with `:=` assigns non-normalized weights: 60% `ERR_NONE`, 30% glitch,
+10% corrupt. (`:=` distributes the weight equally across each individual item in
+the bin; `:` would distribute proportionally across the range.) For single-value
+bins the two are equivalent.
+
+#### `pre_drive(item)`
+
+| Mode | Injection |
+|---|---|
+| `ERR_NONE` | Pass-through — no modification |
+| `ERR_GLITCH` | Calls `item.inject_delay.rand_mode(0)` and forces `inject_delay` to `$urandom_range(5,15)` — extended idle between AW+W and the next transaction |
+| `ERR_CORRUPT` | On writes: calls `item.strb.rand_mode(0)` and forces `strb = 4'hA` (partial-lane pattern that exercises non-standard byte lane combinations) |
+
+`this.randomize()` is called each invocation to re-pick `inject_err`. The
+`rand_mode(0)` pattern (same as `axi4lite_err_inject_cbs`) prevents the forced
+value from being overridden by subsequent randomization.
+
+---
+
 ## 10. Corner-Case Sequences — `axi4lite_corner_seqs_pkg`
 
 **File:** `tb/sequences/axi4lite_corner_seqs_pkg.sv`  
@@ -1109,8 +1189,14 @@ correctly models this; the checker verifies actual vs. expected.
 ## 11. Sequence Library — `axi4lite_seq_lib_pkg`
 
 **File:** `tb/sequences/axi4lite_seq_lib_pkg.sv`  
-**Imports:** `uvm_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`, `axi4lite_env_pkg`,
-`axi4lite_corner_seqs_pkg`
+**Imports:** `uvm_pkg`, `axi4lite_cfg_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`,
+`axi4lite_env_pkg`, `axi4lite_corner_seqs_pkg`
+
+`axi4lite_cfg_pkg` is imported explicitly (§2.5.1) because `axi4lite_bp_seq`
+references `axi4lite_agent_cfg` and calls `.name()` on `bp_mode_e` enum fields.
+SV package imports are NOT transitive: even though `axi4lite_agent_pkg` itself
+imports `axi4lite_cfg_pkg`, those names are not visible in `axi4lite_seq_lib_pkg`
+without an explicit re-import.
 
 ---
 
@@ -1414,6 +1500,43 @@ a known simplification.
 
 ---
 
+### 11.13 Back-Pressure Virtual Sequence — `axi4lite_bp_seq`
+
+`extends axi4lite_vseq_base`
+
+A virtual sequence (§2.5.1) that drives mixed traffic under whatever back-pressure
+policy the test configured on `cfg`. Its key role is to log the active bp settings
+at the start of the body — demonstrating `config_db` lookup from within a sequence
+and calling `.name()` on the `bp_mode_e` enum value.
+
+#### `body()`
+
+```systemverilog
+task body();
+    axi4lite_agent_cfg cfg;
+    if (uvm_config_db #(axi4lite_agent_cfg)::get(p_sequencer, "", "cfg", cfg))
+        `uvm_info("BP_SEQ", $sformatf(
+            "bready_mode=%s  rready_mode=%s  bp_deassert=%0d",
+            cfg.bready_mode.name(), cfg.rready_mode.name(),
+            cfg.bp_deassert_cycles), UVM_MEDIUM)
+    ...
+    start_on_axi(rseq);   // rand_seq for mixed reads/writes
+    start_on_axi(wrrd);   // write-then-readback
+endtask
+```
+
+The sequence does not modify `cfg` — the test sets `cfg.bready_mode = BP_RANDOM`
+etc. in its `build_phase` before `run_phase` starts. This is the correct pattern:
+stimulus policy belongs in the test; the sequence exercises the policy.
+
+**Why get cfg from `p_sequencer`?** The virtual sequencer is a child of the env,
+which inherits the config from the agent. The `p_sequencer` context path resolves
+to the cfg set for `"env.agent"`. This demonstrates that config_db is accessible
+from any component in the hierarchy, including virtual sequences, given the right
+context handle.
+
+---
+
 ## 12. Test Package — `axi4lite_test_pkg`
 
 **File:** `tb/tests/axi4lite_test_pkg.sv`
@@ -1478,6 +1601,8 @@ Reports the number of errors caught by `axi4lite_report_catcher`.
 | `axi4lite_coverage_test` | `rand_seq(batch_size)` × N | CDV loop: repeats 25-txn random batches calling `$get_coverage()` until ≥90% or 20 iterations |
 | `axi4lite_perf_test` | `rand_seq(100)` | 100 random transactions; `perf_mon.report_phase` prints avg/max latency and SLA results |
 | `axi4lite_lib_test` | `axi4lite_seq_library` (20–40 runs) | `UVM_SEQ_LIB_RAND` mode; randomly selects from 9 registered sequences including corner cases |
+| `axi4lite_backpressure_test` | `axi4lite_bp_seq` (40 txns) | Sets `BP_RANDOM` on B-channel, `BP_NEVER_READY` on R-channel in `build_phase`; `handle_b/r_channel` tasks apply stall policy |
+| `axi4lite_proto_err_test` | `axi4lite_rand_seq(40)` | Registers `axi4lite_proto_err_cbs`; 30% glitch + 10% strb-corrupt injection; demonstrates class-scope enum typedef and `dist` constraint |
 
 #### `axi4lite_ral_test` — built-in sequence detail
 
@@ -1814,6 +1939,10 @@ Where to find each feature in the current codebase:
 | Fixed-size unpacked array `'{...}` | `tb/sequences/axi4lite_corner_seqs_pkg.sv:axi4lite_all_zeros_seq` |
 | `constraint_mode` (via err_seq_item) | `tb/sequences/axi4lite_corner_seqs_pkg.sv:axi4lite_oob_addr_seq` |
 | FSM enum typedef | `rtl/axi4lite_slave.sv:24–28, 33–36` |
+| Package-scope enum typedef (`bp_mode_e`) | `tb/cfg/axi4lite_cfg_pkg.sv:13–17` |
+| Class-scope enum typedef (`proto_err_e`) | `tb/env/axi4lite_env_pkg.sv:axi4lite_proto_err_cbs` |
+| `dist` constraint on enum field | `tb/env/axi4lite_env_pkg.sv:axi4lite_proto_err_cbs.c_err_dist` |
+| Back-pressure state machine tasks | `tb/agents/axi4lite_agent_pkg.sv:handle_b_channel, handle_r_channel` |
 
 ### UVM
 
