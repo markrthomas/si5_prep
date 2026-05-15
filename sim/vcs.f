@@ -7,6 +7,7 @@
 ../tb/cfg/axi4lite_cfg_pkg.sv
 ../tb/agents/axi4lite_agent_pkg.sv
 ../tb/ral/axi4lite_ral_pkg.sv
+../tb/env/axi4lite_sb_pkg.sv
 ../tb/env/axi4lite_env_pkg.sv
 ../tb/sequences/axi4lite_seq_lib_pkg.sv
 ../tb/tests/axi4lite_test_pkg.sv

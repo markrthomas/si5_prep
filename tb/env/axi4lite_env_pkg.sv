@@ -7,6 +7,7 @@ package axi4lite_env_pkg;
     import axi4lite_cfg_pkg::*;
     import axi4lite_agent_pkg::*;
     import axi4lite_ral_pkg::*;
+    import axi4lite_sb_pkg::*;
 
     // ================================================================== //
     // Concrete error-injection callback                                    //
@@ -83,136 +84,6 @@ package axi4lite_env_pkg;
     endclass
 
     // ================================================================== //
-    // Scoreboard — uses uvm_tlm_analysis_fifo for decoupled analysis      //
-    // ================================================================== //
-    class axi4lite_scoreboard extends uvm_scoreboard;
-        `uvm_component_utils(axi4lite_scoreboard)
-
-        // TLM analysis FIFO: monitor writes in, scoreboard reads out
-        uvm_tlm_analysis_fifo #(axi4lite_seq_item) analysis_fifo;
-        uvm_analysis_export    #(axi4lite_seq_item) analysis_export;
-
-        // DPI import for golden model comparison
-        import "DPI-C" function void         dpi_reg_reset();
-        import "DPI-C" function void         dpi_reg_write(int unsigned reg_idx,
-                                                            int unsigned data,
-                                                            int unsigned strb);
-        import "DPI-C" function int unsigned dpi_check_read(int unsigned reg_idx,
-                                                             int unsigned actual);
-
-        // Shadow register model (for local predict, independent of DPI)
-        logic [31:0] shadow[4];
-        localparam logic [31:0] REG2_INIT = 32'hDEAD_BEEF;
-        localparam logic [31:0] REG3_INIT = 32'hFFFF_FFFF;
-
-        int unsigned pass_count = 0;
-        int unsigned fail_count = 0;
-
-        // Associative array: tracks in-flight transaction IDs for debug
-        string txn_log[string];
-
-        function new(string name, uvm_component parent);
-            super.new(name, parent);
-        endfunction
-
-        function void build_phase(uvm_phase phase);
-            super.build_phase(phase);
-            analysis_fifo   = new("analysis_fifo", this);
-            analysis_export = analysis_fifo.analysis_export;
-            shadow_reset();
-            dpi_reg_reset();
-        endfunction
-
-        function void shadow_reset();
-            shadow[0] = '0;
-            shadow[1] = '0;
-            shadow[2] = REG2_INIT;
-            shadow[3] = REG3_INIT;
-        endfunction
-
-        // Drain the FIFO in a background thread during run_phase
-        task run_phase(uvm_phase phase);
-            axi4lite_seq_item item;
-            forever begin
-                analysis_fifo.get(item);
-                if (item.access == UVM_WRITE)
-                    check_write(item);
-                else
-                    check_read(item);
-            end
-        endtask
-
-        function void check_write(axi4lite_seq_item item);
-            string key;
-            if (item.resp !== 2'b00) begin
-                `uvm_error("SB", $sformatf("WR 0x%h: unexpected resp=0x%h",
-                    item.addr, item.resp))
-                fail_count++;
-                return;
-            end
-            apply_shadow_write(item);
-            dpi_reg_write(item.addr[3:2], item.data, item.strb);
-            key = $sformatf("wr_%0t", $time);
-            txn_log[key] = item.convert2string();
-            `uvm_info("SB", {"WR PASS: ", item.convert2string()}, UVM_HIGH)
-            pass_count++;
-        endfunction
-
-        function void check_read(axi4lite_seq_item item);
-            logic [31:0] expected;
-            int ok;
-            case (item.addr[3:2])
-                2'd0: expected = shadow[0];
-                2'd1: expected = shadow[1];
-                2'd2: expected = shadow[2];
-                2'd3: begin expected = shadow[3]; shadow[3] = '0; end
-                default: expected = '0;
-            endcase
-
-            if (item.data !== expected) begin
-                `uvm_error("SB", $sformatf(
-                    "RD 0x%h: expected=0x%08h actual=0x%08h",
-                    item.addr, expected, item.data))
-                fail_count++;
-            end else begin
-                // Cross-check with DPI golden model
-                ok = dpi_check_read(item.addr[3:2], item.data);
-                if (!ok) begin
-                    `uvm_error("SB", $sformatf("DPI mismatch on RD 0x%h", item.addr))
-                    fail_count++;
-                end else begin
-                    `uvm_info("SB", {"RD PASS: ", item.convert2string()}, UVM_HIGH)
-                    pass_count++;
-                end
-            end
-        endfunction
-
-        function void apply_shadow_write(axi4lite_seq_item item);
-            for (int i = 0; i < 4; i++) begin
-                if (item.strb[i]) begin
-                    case (item.addr[3:2])
-                        2'd0: shadow[0][i*8+:8] = item.data[i*8+:8];
-                        2'd1: shadow[1][i*8+:8] = item.data[i*8+:8];
-                        2'd2: ;  // RO
-                        2'd3: shadow[3][i*8+:8] &= ~item.data[i*8+:8];
-                    endcase
-                end
-            end
-        endfunction
-
-        function void report_phase(uvm_phase phase);
-            string summary;
-            // Print transaction log (demonstrates assoc array iteration)
-            foreach (txn_log[k])
-                `uvm_info("SB_LOG", $sformatf("  [%s] %s", k, txn_log[k]), UVM_DEBUG)
-            summary = $sformatf("SCOREBOARD: PASS=%0d  FAIL=%0d", pass_count, fail_count);
-            `uvm_info("SB", summary, UVM_NONE)
-            if (fail_count > 0)
-                `uvm_error("SB", "SCOREBOARD: FAILURES DETECTED")
-        endfunction
-    endclass
-
-    // ================================================================== //
     // Functional coverage — enhanced covergroup                            //
     // ================================================================== //
     class axi4lite_coverage extends uvm_subscriber #(axi4lite_seq_item);
@@ -281,7 +152,7 @@ package axi4lite_env_pkg;
         `uvm_component_utils(axi4lite_env)
 
         axi4lite_agent          agent;
-        axi4lite_scoreboard     sb;
+        axi4lite_sb_env         sb_env;   // nested scoreboard env (predictor + checker)
         axi4lite_coverage       cov;
         axi4lite_vsequencer     vseqr;
         axi4lite_reg_block      regblock;
@@ -295,9 +166,9 @@ package axi4lite_env_pkg;
             axi4lite_reg_adapter adapter;
             super.build_phase(phase);
 
-            agent     = axi4lite_agent::type_id::create("agent", this);
-            sb        = axi4lite_scoreboard::type_id::create("sb", this);
-            cov       = axi4lite_coverage::type_id::create("cov", this);
+            agent     = axi4lite_agent::type_id::create("agent",  this);
+            sb_env    = axi4lite_sb_env::type_id::create("sb_env", this);
+            cov       = axi4lite_coverage::type_id::create("cov",  this);
             vseqr     = axi4lite_vsequencer::type_id::create("vseqr", this);
 
             // Build and integrate register block
@@ -314,8 +185,12 @@ package axi4lite_env_pkg;
         endfunction
 
         function void connect_phase(uvm_phase phase);
-            // Monitor → scoreboard (via TLM analysis FIFO) and coverage
-            agent.ap.connect(sb.analysis_export);
+            // Monitor → sb_env: predictor subscribes for shadow prediction;
+            //                   checker.actual_imp receives DUT-observed items.
+            agent.ap.connect(sb_env.predictor.analysis_export);
+            agent.ap.connect(sb_env.checker.actual_imp);
+
+            // Monitor → coverage
             agent.ap.connect(cov.analysis_export);
 
             // Monitor → RAL predictor (keeps mirror values current)
