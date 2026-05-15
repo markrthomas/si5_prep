@@ -50,7 +50,7 @@ SV/UVM features it exercises, and an effort estimate in half-days.
 
 ---
 
-### 2.1 Scoreboard: Checker / Predictor Split  *(P1 — 1 day)*
+### 2.1 Scoreboard: Checker / Predictor Split  *(P1 — 1 day)* ✓ DONE (commit c89711b)
 
 **Motivation.** The current scoreboard combines prediction and checking in one
 class. Industry practice separates them so each can be tested, reused, and

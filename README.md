@@ -36,10 +36,13 @@ tb/
   ral/
     axi4lite_ral_pkg.sv    UVM RAL: reg0/1/2/3 classes, reg_block, reg_adapter
   env/
+    axi4lite_sb_pkg.sv     Checker/predictor split: uvm_analysis_imp_decl(_actual/
+                           _expected), uvm_subscriber predictor (SV shadow model),
+                           uvm_comparer (show_max), axi4lite_checker, nested
+                           axi4lite_sb_env (uvm_env)
     axi4lite_env_pkg.sv    Error-inject callback, report_catcher, virtual sequencer,
-                           scoreboard (uvm_tlm_analysis_fifo, DPI cross-check,
-                           assoc array txn log), coverage (cross, ignore_bins),
-                           env (RAL predictor, print_topology)
+                           coverage (cross, ignore_bins),
+                           env (sb_env + RAL predictor, print_topology)
   sequences/
     axi4lite_seq_lib_pkg.sv  base_seq (write_reg/read_reg helpers), write/read/
                               wr_rd/rand (randcase) / strb / priority (lock/grab) /
@@ -66,7 +69,7 @@ sim/
 
 | Category       | Features                                                                 |
 |----------------|--------------------------------------------------------------------------|
-| Architecture   | Agent/env/test hierarchy, virtual sequencer, TLM analysis FIFO          |
+| Architecture   | Agent/env/test hierarchy, virtual sequencer, nested env, TLM analysis FIFO |
 | Factory        | `type_id::create`, type override (`set_type_override`), `print()`       |
 | Config         | Config object via `config_db`, `check_cfg()`, `get_full_name()`         |
 | RAL            | `uvm_reg`, `uvm_reg_block`, `uvm_reg_map`, `uvm_reg_adapter`,           |

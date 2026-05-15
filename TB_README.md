@@ -24,31 +24,35 @@ and the specific SV/UVM features each piece demonstrates.
    - 7.1 [Register Classes](#71-register-classes)
    - 7.2 [Register Block](#72-register-block--axi4lite_reg_block)
    - 7.3 [Bus Adapter](#73-bus-adapter--axi4lite_reg_adapter)
-8. [Environment Package — `axi4lite_env_pkg`](#8-environment-package--axi4lite_env_pkg)
-   - 8.1 [Error-Injection Callback](#81-error-injection-callback--axi4lite_err_inject_cbs)
-   - 8.2 [Report Catcher](#82-report-catcher--axi4lite_report_catcher)
-   - 8.3 [Virtual Sequencer](#83-virtual-sequencer--axi4lite_vsequencer)
-   - 8.4 [Scoreboard](#84-scoreboard--axi4lite_scoreboard)
-   - 8.5 [Coverage Collector](#85-coverage-collector--axi4lite_coverage)
-   - 8.6 [Environment](#86-environment--axi4lite_env)
-9. [Sequence Library — `axi4lite_seq_lib_pkg`](#9-sequence-library--axi4lite_seq_lib_pkg)
-   - 9.1 [Base Sequence](#91-base-sequence--axi4lite_base_seq)
-   - 9.2 [Write Sequence](#92-write-sequence--axi4lite_write_seq)
-   - 9.3 [Read Sequence](#93-read-sequence--axi4lite_read_seq)
-   - 9.4 [Write-then-Readback Sequence](#94-write-then-readback--axi4lite_wr_rd_seq)
-   - 9.5 [Random Sequence](#95-random-sequence--axi4lite_rand_seq)
-   - 9.6 [Byte-Lane Stress Sequence](#96-byte-lane-stress--axi4lite_strb_seq)
-   - 9.7 [Priority Sequence](#97-priority-sequence--axi4lite_priority_seq)
-   - 9.8 [RAL Sequence](#98-ral-sequence--axi4lite_ral_seq)
-   - 9.9 [Virtual Sequence Base](#99-virtual-sequence-base--axi4lite_vseq_base)
-   - 9.10 [Stress Virtual Sequence](#910-stress-virtual-sequence--axi4lite_stress_vseq)
-10. [Test Package — `axi4lite_test_pkg`](#10-test-package--axi4lite_test_pkg)
-11. [TB Top — `tb_top`](#11-tb-top--tb_top)
-12. [DPI-C Golden Model — `axi4lite_dpi.c`](#12-dpi-c-golden-model--axi4lite_dpic)
-13. [SVA Protocol Checker — `axi4lite_slave_sva`](#13-sva-protocol-checker--axi4lite_slave_sva)
-14. [Key Wiring Walkthrough](#14-key-wiring-walkthrough)
-15. [Plusarg Reference](#15-plusarg-reference)
-16. [SV / UVM Feature Index](#16-sv--uvm-feature-index)
+8. [Scoreboard Package — `axi4lite_sb_pkg`](#8-scoreboard-package--axi4lite_sb_pkg)
+   - 8.1 [Predictor](#81-predictor--axi4lite_predictor)
+   - 8.2 [Custom Comparer](#82-custom-comparer--axi4lite_seq_item_cmp)
+   - 8.3 [Checker](#83-checker--axi4lite_checker)
+   - 8.4 [Scoreboard Sub-Env](#84-scoreboard-sub-env--axi4lite_sb_env)
+9. [Environment Package — `axi4lite_env_pkg`](#9-environment-package--axi4lite_env_pkg)
+   - 9.1 [Error-Injection Callback](#91-error-injection-callback--axi4lite_err_inject_cbs)
+   - 9.2 [Report Catcher](#92-report-catcher--axi4lite_report_catcher)
+   - 9.3 [Virtual Sequencer](#93-virtual-sequencer--axi4lite_vsequencer)
+   - 9.4 [Coverage Collector](#94-coverage-collector--axi4lite_coverage)
+   - 9.5 [Environment](#95-environment--axi4lite_env)
+10. [Sequence Library — `axi4lite_seq_lib_pkg`](#10-sequence-library--axi4lite_seq_lib_pkg)
+    - 10.1 [Base Sequence](#101-base-sequence--axi4lite_base_seq)
+    - 10.2 [Write Sequence](#102-write-sequence--axi4lite_write_seq)
+    - 10.3 [Read Sequence](#103-read-sequence--axi4lite_read_seq)
+    - 10.4 [Write-then-Readback Sequence](#104-write-then-readback--axi4lite_wr_rd_seq)
+    - 10.5 [Random Sequence](#105-random-sequence--axi4lite_rand_seq)
+    - 10.6 [Byte-Lane Stress Sequence](#106-byte-lane-stress--axi4lite_strb_seq)
+    - 10.7 [Priority Sequence](#107-priority-sequence--axi4lite_priority_seq)
+    - 10.8 [RAL Sequence](#108-ral-sequence--axi4lite_ral_seq)
+    - 10.9 [Virtual Sequence Base](#109-virtual-sequence-base--axi4lite_vseq_base)
+    - 10.10 [Stress Virtual Sequence](#1010-stress-virtual-sequence--axi4lite_stress_vseq)
+11. [Test Package — `axi4lite_test_pkg`](#11-test-package--axi4lite_test_pkg)
+12. [TB Top — `tb_top`](#12-tb-top--tb_top)
+13. [DPI-C Golden Model — `axi4lite_dpi.c`](#13-dpi-c-golden-model--axi4lite_dpic)
+14. [SVA Protocol Checker — `axi4lite_slave_sva`](#14-sva-protocol-checker--axi4lite_slave_sva)
+15. [Key Wiring Walkthrough](#15-key-wiring-walkthrough)
+16. [Plusarg Reference](#16-plusarg-reference)
+17. [SV / UVM Feature Index](#17-sv--uvm-feature-index)
 
 ---
 
@@ -60,9 +64,11 @@ Compilation must follow this dependency order (bottom = fewest imports):
 axi4lite_test_pkg
     └── axi4lite_seq_lib_pkg
             └── axi4lite_env_pkg
-                    ├── axi4lite_ral_pkg
+                    ├── axi4lite_sb_pkg          ← NEW (§2.1)
                     │       └── axi4lite_agent_pkg
                     │               └── axi4lite_cfg_pkg
+                    ├── axi4lite_ral_pkg
+                    │       └── axi4lite_agent_pkg  (same)
                     └── axi4lite_agent_pkg  (same)
 ```
 
@@ -78,14 +84,16 @@ references `virtual axi4lite_if.*`.
 uvm_test_top  (axi4lite_*_test)
 └── env  (axi4lite_env)
     ├── agent  (axi4lite_agent)
-    │   ├── drv  (axi4lite_driver)       [active only]
-    │   ├── sqr  (uvm_sequencer)         [active only]
+    │   ├── drv  (axi4lite_driver)           [active only]
+    │   ├── sqr  (uvm_sequencer)             [active only]
     │   └── mon  (axi4lite_monitor)
-    ├── sb   (axi4lite_scoreboard)
+    ├── sb_env  (axi4lite_sb_env)            ← nested env (§2.1)
+    │   ├── predictor  (axi4lite_predictor)  ← SV shadow → expected items
+    │   └── checker    (axi4lite_checker)    ← dual imp; DPI cross-check
     ├── cov  (axi4lite_coverage)
     ├── vseqr  (axi4lite_vsequencer)
-    ├── predictor  (uvm_reg_predictor)
-    └── regblock  (axi4lite_reg_block)   [uvm_object, not a component]
+    ├── predictor  (uvm_reg_predictor)       ← RAL mirror updater
+    └── regblock  (axi4lite_reg_block)       [uvm_object, not a component]
 ```
 
 `regblock` is a `uvm_object`, not a `uvm_component`, so it has no phase
@@ -110,20 +118,28 @@ test
       axi4lite_if ──► axi4lite_slave (DUT)
 ```
 
-### Observation path (DUT → scoreboard + coverage + predictor)
+### Observation path (DUT → checker/predictor + coverage + RAL predictor)
 
 ```
 axi4lite_slave (DUT)
          │  vif.monitor_cb (clocking block)
          ▼
       axi4lite_monitor
-         │  analysis_port  (fan-out to three destinations)
-         ├──► axi4lite_scoreboard.analysis_export
-         │         (via uvm_tlm_analysis_fifo — decoupled)
-         ├──► axi4lite_coverage.analysis_export
-         │         (uvm_subscriber — direct write call)
-         └──► uvm_reg_predictor.bus_in
-                   (keeps RAL mirror values in sync)
+         │  analysis_port  (fan-out to four destinations)
+         │
+         ├──► sb_env.predictor.analysis_export   (uvm_subscriber)
+         │         SV shadow model computes expected item
+         │         predictor.ap ──► checker.expected_imp
+         │
+         ├──► sb_env.checker.actual_imp           (uvm_analysis_imp_decl(_actual))
+         │         actual DUT output queued for pairing
+         │         run_phase pairs actual+expected; compares; DPI cross-checks
+         │
+         ├──► cov.analysis_export                 (uvm_subscriber)
+         │         functional coverage sampling
+         │
+         └──► predictor.bus_in                    (uvm_reg_predictor)
+                   keeps RAL mirror values in sync
 ```
 
 ### Response path (driver → sequence)
@@ -580,14 +596,173 @@ item.resp != 2'b00 → rw.status = UVM_NOT_OK
 
 ---
 
-## 8. Environment Package — `axi4lite_env_pkg`
+## 8. Scoreboard Package — `axi4lite_sb_pkg`
 
-**File:** `tb/env/axi4lite_env_pkg.sv`  
-**Imports:** `uvm_pkg`, `axi4lite_cfg_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`
+**File:** `tb/env/axi4lite_sb_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_agent_pkg`
+
+Implements the checker/predictor split (§2.1). Contains four classes.
+The `uvm_analysis_imp_decl` macros appear at package scope (required):
+
+```systemverilog
+`uvm_analysis_imp_decl(_actual)    // generates uvm_analysis_imp_actual class
+`uvm_analysis_imp_decl(_expected)  // generates uvm_analysis_imp_expected class
+```
+
+These macros cannot be placed inside a class body — they expand to a full class
+definition. Each suffix produces a uniquely named class, allowing a component
+to hold two separate analysis imports without a naming collision.
 
 ---
 
-### 8.1 Error-Injection Callback — `axi4lite_err_inject_cbs`
+### 8.1 Predictor — `axi4lite_predictor`
+
+`extends uvm_subscriber #(axi4lite_seq_item)`
+
+Subscribes to the monitor's analysis port (via `uvm_subscriber.analysis_export`).
+For every observed transaction it computes the **expected** DUT response using
+an independent SV shadow register model, then broadcasts the expected item via
+`ap` (an `uvm_analysis_port`) to `checker.expected_imp`.
+
+#### Shadow model
+
+```systemverilog
+logic [31:0] shadow[4];   // REG0..REG3 mirrors
+```
+
+Initialised by `shadow_reset()` in `build_phase` to reset values.
+No DPI calls — the predictor is intentionally isolated from the C golden model
+so that the checker's DPI cross-check is a fully independent third opinion.
+
+#### `write(t)`
+
+Called synchronously by the UVM analysis port fan-out from the monitor.
+
+1. Creates a fresh `axi4lite_seq_item` with `new()` (not `type_id::create` —
+   avoids contamination from the factory override in `axi4lite_override_test`).
+2. Copies `access`, `addr`, `strb` from the observed item.
+3. Dispatches to `predict_write()` or `predict_read()`.
+4. Calls `ap.write(exp)` to push the expected item to the checker.
+
+#### `predict_write(t, exp)`
+
+- If `t.addr[31:4] != 0`: sets `exp.resp = 2'b10` (SLVERR), returns without
+  updating shadow.
+- Otherwise: sets `exp.resp = 2'b00` (OKAY) and applies the byte-masked write
+  to `shadow[]`, respecting RO (REG2 ignored) and W1C semantics (REG3 bits
+  cleared where `data==1`).
+
+#### `predict_read(t, exp)`
+
+- OOB: `exp.resp = 2'b10`, `exp.data = 0`.
+- Valid: `exp.resp = 2'b00`, `exp.data = shadow[addr[3:2]]`.
+- REG3: additionally clears `shadow[3] = '0` (RC side effect).
+
+---
+
+### 8.2 Custom Comparer — `axi4lite_seq_item_cmp`
+
+`extends uvm_comparer`
+
+A minimal comparer subclass that sets `show_max = 8`, causing the built-in UVM
+comparison infrastructure to surface up to 8 field-level differences before
+truncating. Instantiated inside `axi4lite_checker.build_phase()` via the factory
+and held as `cmp`. Demonstrates the `uvm_comparer` customization point.
+
+---
+
+### 8.3 Checker — `axi4lite_checker`
+
+`extends uvm_scoreboard`
+
+Receives transactions from two sources using the `_decl`-generated imports:
+
+| Import | Type | Source | Purpose |
+|---|---|---|---|
+| `actual_imp` | `uvm_analysis_imp_actual` | monitor (via `env.connect_phase`) | DUT-observed item |
+| `expected_imp` | `uvm_analysis_imp_expected` | predictor's `ap` (via `sb_env.connect_phase`) | shadow-predicted item |
+
+#### Queue pairing
+
+Both `write_actual(t)` and `write_expected(t)` push items to in-order queues
+(`actual_q[$]`, `expected_q[$]`). Because both are called synchronously within
+the same `agent.ap.write()` fan-out chain (write_actual first, then predictor
+fires and cascades write_expected), both queues accumulate items in chronological
+order.
+
+```
+run_phase — forever:
+    wait (actual_q.size() > 0 && expected_q.size() > 0)
+    act = actual_q.pop_front()
+    exp = expected_q.pop_front()
+    check_pair(act, exp)
+```
+
+`wait(condition)` re-evaluates the expression each time the queue sizes change,
+blocking cheaply between transactions.
+
+#### `check_pair(act, exp)`
+
+1. **Pairing sanity**: verifies `act.access == exp.access && act.addr == exp.addr`.
+   A mismatch here indicates a queue ordering bug — not a DUT error.
+2. **Response check**: compares `act.resp` vs `exp.resp` on all transactions.
+   This is the key check for SLVERR on OOB addresses and OKAY on valid ones.
+3. **Read data check**: for `UVM_READ`, compares `act.data` vs `exp.data`
+   (predictor's shadow value).
+4. **DPI tertiary check**: for reads, calls `dpi_check_read(addr, act.data)`.
+   The C golden model tracks state independently and this verifies the shadow
+   predictor itself has no bugs. For writes with `resp==OKAY`, calls
+   `dpi_reg_write(addr, data, strb)` to keep the C model current.
+
+#### Transaction log
+
+```systemverilog
+string txn_log[string];   // key = "wr/rd_<time>"
+```
+
+Every passing transaction is logged here. `report_phase` iterates with
+`foreach(txn_log[k])` and dumps at `UVM_DEBUG` verbosity, then prints a
+`PASS/FAIL` summary.
+
+---
+
+### 8.4 Scoreboard Sub-Env — `axi4lite_sb_env`
+
+`extends uvm_env`
+
+A nested `uvm_env` that owns `predictor` and `checker` and manages the
+internal `predictor.ap → checker.expected_imp` connection.
+
+```
+build_phase:
+    predictor = axi4lite_predictor::type_id::create("predictor", this)
+    checker   = axi4lite_checker::type_id::create("checker",     this)
+
+connect_phase:
+    predictor.ap.connect(checker.expected_imp)
+```
+
+The outer `axi4lite_env` connects the monitor's analysis port to both
+sub-components directly:
+```
+agent.ap.connect(sb_env.predictor.analysis_export)
+agent.ap.connect(sb_env.checker.actual_imp)
+```
+
+This demonstrates nested `uvm_env` composition — a common industry pattern for
+building reusable scoreboard blocks that can be swapped independently.
+
+---
+
+## 9. Environment Package — `axi4lite_env_pkg`
+
+**File:** `tb/env/axi4lite_env_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_cfg_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`,
+`axi4lite_sb_pkg`
+
+---
+
+### 9.1 Error-Injection Callback — `axi4lite_err_inject_cbs`
 
 `extends axi4lite_drv_cbs`
 
@@ -616,7 +791,7 @@ constraint would restore `inject_delay` to `[0:4]`.
 
 ---
 
-### 8.2 Report Catcher — `axi4lite_report_catcher`
+### 9.2 Report Catcher — `axi4lite_report_catcher`
 
 `extends uvm_report_catcher`
 
@@ -641,7 +816,7 @@ register is mis-wired and every read fails).
 
 ---
 
-### 8.3 Virtual Sequencer — `axi4lite_vsequencer`
+### 9.3 Virtual Sequencer — `axi4lite_vsequencer`
 
 `extends uvm_sequencer`
 
@@ -663,65 +838,7 @@ hub. Subsequences call `seq.start(p_sequencer.axi_sqr, this)`.
 
 ---
 
-### 8.4 Scoreboard — `axi4lite_scoreboard`
-
-`extends uvm_scoreboard`
-
-#### TLM analysis FIFO pattern
-
-Rather than implementing `write()` directly (which would execute synchronously
-in the monitor's thread context), the scoreboard uses a `uvm_tlm_analysis_fifo`:
-
-```systemverilog
-uvm_tlm_analysis_fifo #(axi4lite_seq_item) analysis_fifo;
-uvm_analysis_export    #(axi4lite_seq_item) analysis_export;
-```
-
-- `analysis_export` is the scoreboard's visible input port — what the env's
-  `connect_phase` connects the monitor's analysis port to.
-- `analysis_fifo.analysis_export` is the actual FIFO input; the scoreboard
-  aliases: `analysis_export = analysis_fifo.analysis_export`.
-- `run_phase()` drains the FIFO with `analysis_fifo.get(item)` (blocking).
-
-**Why a FIFO?** The FIFO decouples the monitor's write from the scoreboard's
-check. The monitor runs in its own thread and calls `ap.write()` synchronously.
-With a direct `uvm_analysis_imp`, the scoreboard's `write()` would execute in
-the monitor's thread, which can cause re-entrancy issues and makes the
-scoreboard harder to write (cannot call tasks from `write()`, only functions).
-The FIFO buffers the item and lets the scoreboard drain at its own pace.
-
-#### Dual checking: shadow model + DPI
-
-The scoreboard maintains two independent predictions:
-
-**Shadow model** (SV logic inside the scoreboard):
-- `shadow[4]` — array of `logic [31:0]`, initialized by `shadow_reset()`.
-- `apply_shadow_write()` — applies byte-strobe-masked writes, respects RO and
-  W1C semantics.
-- `check_read()` — looks up expected value from shadow, applies clear-on-read
-  for REG3 (`shadow[3] = '0` after reading).
-
-**DPI golden model** (C code in `dpi/axi4lite_dpi.c`):
-- After checking a write locally, calls `dpi_reg_write(addr, data, strb)` to
-  advance the C model.
-- For reads: if the shadow check passes, cross-checks with `dpi_check_read(addr, actual)`.
-  A DPI mismatch indicates a bug in the shadow model itself (the two models
-  are intentionally redundant for this purpose).
-
-#### Transaction log
-
-```systemverilog
-string txn_log[string];
-```
-
-An associative array keyed by `$sformatf("wr_%0t", $time)`. Every passing
-write is logged here. In `report_phase`, the log is iterated with `foreach`
-and printed at `UVM_DEBUG` verbosity. Demonstrates associative array iteration
-in SV.
-
----
-
-### 8.5 Coverage Collector — `axi4lite_coverage`
+### 9.4 Coverage Collector — `axi4lite_coverage`
 
 `extends uvm_subscriber #(axi4lite_seq_item)`
 
@@ -764,7 +881,7 @@ collecting final metrics — it runs after all `run_phase` activity has finished
 
 ---
 
-### 8.6 Environment — `axi4lite_env`
+### 9.5 Environment — `axi4lite_env`
 
 `extends uvm_env`
 
@@ -793,14 +910,16 @@ reference counting once the references in predictor/map are established).
 #### `connect_phase`
 
 ```
-agent.ap → sb.analysis_export    (TLM analysis FIFO input)
-agent.ap → cov.analysis_export   (subscriber write)
-agent.ap → predictor.bus_in      (RAL predictor input)
-vseqr.axi_sqr = agent.sqr        (virtual sequencer pointer)
+agent.ap → sb_env.predictor.analysis_export   (uvm_subscriber — shadow predictor)
+agent.ap → sb_env.checker.actual_imp          (uvm_analysis_imp_actual)
+agent.ap → cov.analysis_export                (uvm_subscriber — coverage)
+agent.ap → predictor.bus_in                   (uvm_reg_predictor — RAL mirror)
+vseqr.axi_sqr = agent.sqr                     (virtual sequencer pointer)
 ```
 
-Analysis ports support multiple connections (fan-out). All three connections
-from `agent.ap` are active simultaneously.
+Analysis ports support multiple connections (fan-out). All four connections
+from `agent.ap` are active simultaneously. The internal `predictor.ap →
+checker.expected_imp` connection is established in `axi4lite_sb_env.connect_phase`.
 
 #### `start_of_simulation_phase`
 
@@ -810,14 +929,14 @@ expected hierarchy was built.
 
 ---
 
-## 9. Sequence Library — `axi4lite_seq_lib_pkg`
+## 10. Sequence Library — `axi4lite_seq_lib_pkg`
 
 **File:** `tb/sequences/axi4lite_seq_lib_pkg.sv`  
 **Imports:** `uvm_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`, `axi4lite_env_pkg`
 
 ---
 
-### 9.1 Base Sequence — `axi4lite_base_seq`
+### 10.1 Base Sequence — `axi4lite_base_seq`
 
 `extends uvm_sequence #(axi4lite_seq_item)`
 
@@ -845,7 +964,7 @@ the `get_response()` call.
 
 ---
 
-### 9.2 Write Sequence — `axi4lite_write_seq`
+### 10.2 Write Sequence — `axi4lite_write_seq`
 
 Randomizable fields: `addr`, `data`, `strb`.  
 Constraints: `addr inside {0,4,8,12}`, `strb != 4'h0`,
@@ -868,7 +987,7 @@ of the same name inside the inline constraint block.
 
 ---
 
-### 9.3 Read Sequence — `axi4lite_read_seq`
+### 10.3 Read Sequence — `axi4lite_read_seq`
 
 Randomizable: `addr`. Non-rand output: `rdata`.
 
@@ -886,7 +1005,7 @@ The response is logged at `UVM_HIGH` (visible with `+UVM_VERBOSITY=UVM_HIGH`).
 
 ---
 
-### 9.4 Write-then-Readback — `axi4lite_wr_rd_seq`
+### 10.4 Write-then-Readback — `axi4lite_wr_rd_seq`
 
 Iterates over REG0 and REG1 (indices 0 and 1). For each:
 1. Generates a random 32-bit value with `$urandom()`.
@@ -899,7 +1018,7 @@ The informational log is for human inspection of the waveform alongside the log.
 
 ---
 
-### 9.5 Random Sequence — `axi4lite_rand_seq`
+### 10.5 Random Sequence — `axi4lite_rand_seq`
 
 `num_txns` (default 20) fully random transactions. Uses `randcase` for 2:1
 write/read weighting:
@@ -917,7 +1036,7 @@ in the SV constraint solver and is seeded by the simulation seed (`-svseed`).
 
 ---
 
-### 9.6 Byte-Lane Stress — `axi4lite_strb_seq`
+### 10.6 Byte-Lane Stress — `axi4lite_strb_seq`
 
 Demonstrates SV queue syntax:
 
@@ -932,7 +1051,7 @@ effect. The scoreboard handles the per-byte-lane prediction accurately because
 
 ---
 
-### 9.7 Priority Sequence — `axi4lite_priority_seq`
+### 10.7 Priority Sequence — `axi4lite_priority_seq`
 
 Demonstrates `m_sequencer.lock(this)` / `m_sequencer.unlock(this)`:
 
@@ -948,7 +1067,7 @@ atomically to completion before the background traffic resumes.
 
 ---
 
-### 9.8 RAL Sequence — `axi4lite_ral_seq`
+### 10.8 RAL Sequence — `axi4lite_ral_seq`
 
 `extends uvm_sequence` (not parameterized — RAL sequences start on any sequencer).
 
@@ -967,7 +1086,7 @@ internal sequence, which is required for proper objection and phase management.
 
 ---
 
-### 9.9 Virtual Sequence Base — `axi4lite_vseq_base`
+### 10.9 Virtual Sequence Base — `axi4lite_vseq_base`
 
 `extends uvm_sequence`  
 `\`uvm_declare_p_sequencer(axi4lite_vsequencer)`
@@ -991,7 +1110,7 @@ the virtual sequence holds the objection, and the subsequence runs under it.
 
 ---
 
-### 9.10 Stress Virtual Sequence — `axi4lite_stress_vseq`
+### 10.10 Stress Virtual Sequence — `axi4lite_stress_vseq`
 
 `extends axi4lite_vseq_base`
 
@@ -1033,7 +1152,7 @@ a known simplification.
 
 ---
 
-## 10. Test Package — `axi4lite_test_pkg`
+## 11. Test Package — `axi4lite_test_pkg`
 
 **File:** `tb/tests/axi4lite_test_pkg.sv`
 
@@ -1136,7 +1255,7 @@ callback list for the specific driver instance `env.agent.drv`.
 
 ---
 
-## 11. TB Top — `tb_top`
+## 12. TB Top — `tb_top`
 
 **File:** `tb/top/tb_top.sv`
 
@@ -1232,7 +1351,7 @@ simulations from consuming resources indefinitely.
 
 ---
 
-## 12. DPI-C Golden Model — `axi4lite_dpi.c`
+## 13. DPI-C Golden Model — `axi4lite_dpi.c`
 
 **File:** `dpi/axi4lite_dpi.c`
 
@@ -1264,7 +1383,7 @@ for (i=0; i<4; i++) if (strb & (1u<<i)) mask |= (0xFF << (i*8));
 
 This mirrors the DUT's byte-enable logic exactly.
 
-The scoreboard calls `dpi_reg_reset()` in its `build_phase` (before any
+`axi4lite_checker` calls `dpi_reg_reset()` in its `build_phase` (before any
 transactions) and `dpi_reg_reset()` is also called from `tb_top`'s reset
 initial block after `aresetn` is released — ensuring the C model is
 synchronized with the hardware reset regardless of which order the initial
@@ -1272,7 +1391,7 @@ blocks fire.
 
 ---
 
-## 13. SVA Protocol Checker — `axi4lite_slave_sva`
+## 14. SVA Protocol Checker — `axi4lite_slave_sva`
 
 **File:** `rtl/axi4lite_slave_sva.sv`
 
@@ -1310,7 +1429,7 @@ cover point catches this.
 
 ---
 
-## 14. Key Wiring Walkthrough
+## 15. Key Wiring Walkthrough
 
 ### How a single write transaction flows end to end
 
@@ -1342,17 +1461,23 @@ cover point catches this.
    - @(monitor_cb iff (awvalid && awready)) fires → captures addr=0x0
    - @(monitor_cb iff (wvalid && wready)) fires → captures data, strb
    - @(monitor_cb iff (bvalid && bready)) fires → captures bresp
-   - ap.write(item) → fans out to:
-     a) sb.analysis_fifo  (enqueued)
-     b) cov.write()       (sampled immediately in monitor's thread context)
-     c) predictor.bus_in  (RAL predictor processes the item)
+   - ap.write(item) → fans out to four destinations in the same call chain:
+     a) sb_env.predictor.write(item):
+          predict_write() → exp.resp=OKAY; shadow[0] updated
+          predictor.ap.write(exp) → calls checker.write_expected(exp)
+          expected_q now has one item
+     b) sb_env.checker.write_actual(item):
+          actual_q now has one item
+     c) cov.write()   (sampled immediately in monitor's thread context)
+     d) predictor.bus_in   (RAL predictor processes the item)
 
-7. axi4lite_scoreboard.run_phase():
-   - analysis_fifo.get(item) unblocks (was enqueued in step 6a)
-   - check_write(item):
-     resp is 2'b00 → no error
-     apply_shadow_write() → shadow[0] = 0xDEAD
-     dpi_reg_write(0, 0xDEAD, 0xF) → C model updated
+7. axi4lite_checker.run_phase():
+   - wait(actual_q.size()>0 && expected_q.size()>0) unblocks
+   - act = actual_q.pop_front(); exp = expected_q.pop_front()
+   - check_pair():
+     access+addr match → pairing OK
+     act.resp(OKAY) == exp.resp(OKAY) → resp check passes
+     access==UVM_WRITE → dpi_reg_write(0, 0xDEAD, 0xF) — C model updated
      pass_count++
 
 8. SVA bind (concurrent, in simulation time):
@@ -1364,7 +1489,7 @@ cover point catches this.
 
 ---
 
-## 15. Plusarg Reference
+## 16. Plusarg Reference
 
 | Plusarg | Type | Default | Set by | Purpose |
 |---|---|---|---|---|
@@ -1377,7 +1502,7 @@ cover point catches this.
 
 ---
 
-## 16. SV / UVM Feature Index
+## 17. SV / UVM Feature Index
 
 Where to find each feature in the current codebase:
 
@@ -1407,7 +1532,7 @@ Where to find each feature in the current codebase:
 | `$value$plusargs` | `tb/top/tb_top.sv:32,118`, `tb/tests/axi4lite_test_pkg.sv:35` |
 | `$test$plusargs` | `tb/top/tb_top.sv:100` |
 | `$sformatf` | throughout |
-| DPI-C `import "DPI-C"` | `tb/top/tb_top.sv:3–10`, `tb/env/axi4lite_env_pkg.sv:96–101` |
+| DPI-C `import "DPI-C"` | `tb/top/tb_top.sv:3–10`, `tb/env/axi4lite_sb_pkg.sv:axi4lite_checker` |
 | SVA concurrent property | `rtl/axi4lite_slave_sva.sv:34–84` |
 | SVA `\|=>` | `rtl/axi4lite_slave_sva.sv:35,41,...` |
 | SVA `\|-> ##[m:n]` | `rtl/axi4lite_slave_sva.sv:62,68` |
@@ -1442,10 +1567,13 @@ Where to find each feature in the current codebase:
 | `uvm_driver #(REQ,RSP)` | `tb/agents/axi4lite_agent_pkg.sv:106` |
 | `item_done(rsp)` (response) | `tb/agents/axi4lite_agent_pkg.sv:145` |
 | `get_response()` | `tb/sequences/axi4lite_seq_lib_pkg.sv:37,86` |
-| `uvm_tlm_analysis_fifo` | `tb/env/axi4lite_env_pkg.sv:axi4lite_scoreboard` |
-| `uvm_analysis_export` | `tb/env/axi4lite_env_pkg.sv:93` |
-| `uvm_subscriber` | `tb/env/axi4lite_env_pkg.sv:axi4lite_coverage` |
-| `uvm_reg_predictor` | `tb/env/axi4lite_env_pkg.sv:288, axi4lite_env.build_phase` |
+| `uvm_analysis_imp_decl(_actual/_expected)` | `tb/env/axi4lite_sb_pkg.sv:9–10` |
+| `uvm_analysis_imp_actual` / `_expected` | `tb/env/axi4lite_sb_pkg.sv:axi4lite_checker` |
+| `uvm_comparer` (custom `show_max`) | `tb/env/axi4lite_sb_pkg.sv:axi4lite_seq_item_cmp` |
+| Nested `uvm_env` | `tb/env/axi4lite_sb_pkg.sv:axi4lite_sb_env` |
+| `uvm_subscriber` (predictor) | `tb/env/axi4lite_sb_pkg.sv:axi4lite_predictor` |
+| `uvm_subscriber` (coverage) | `tb/env/axi4lite_env_pkg.sv:axi4lite_coverage` |
+| `uvm_reg_predictor` | `tb/env/axi4lite_env_pkg.sv:axi4lite_env.build_phase` |
 | `print_topology()` | `tb/env/axi4lite_env_pkg.sv:start_of_simulation_phase` |
 | `uvm_reg`, `uvm_reg_field` | `tb/ral/axi4lite_ral_pkg.sv` |
 | `uvm_reg_block`, `uvm_reg_map` | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_reg_block` |
