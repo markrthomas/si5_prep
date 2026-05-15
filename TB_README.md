@@ -34,7 +34,8 @@ and the specific SV/UVM features each piece demonstrates.
    - 9.2 [Report Catcher](#92-report-catcher--axi4lite_report_catcher)
    - 9.3 [Virtual Sequencer](#93-virtual-sequencer--axi4lite_vsequencer)
    - 9.4 [Coverage Collector](#94-coverage-collector--axi4lite_coverage)
-   - 9.5 [Environment](#95-environment--axi4lite_env)
+   - 9.5 [Performance Monitor](#95-performance-monitor--axi4lite_perf_monitor)
+   - 9.6 [Environment](#96-environment--axi4lite_env)
 10. [Sequence Library — `axi4lite_seq_lib_pkg`](#10-sequence-library--axi4lite_seq_lib_pkg)
     - 10.1 [Base Sequence](#101-base-sequence--axi4lite_base_seq)
     - 10.2 [Write Sequence](#102-write-sequence--axi4lite_write_seq)
@@ -90,8 +91,9 @@ uvm_test_top  (axi4lite_*_test)
     ├── sb_env  (axi4lite_sb_env)            ← nested env (§2.1)
     │   ├── predictor  (axi4lite_predictor)  ← SV shadow → expected items
     │   └── checker    (axi4lite_checker)    ← dual imp; DPI cross-check
-    ├── cov  (axi4lite_coverage)
-    ├── vseqr  (axi4lite_vsequencer)
+    ├── cov      (axi4lite_coverage)
+    ├── perf_mon (axi4lite_perf_monitor)     ← latency tracking + SLA (§2.4)
+    ├── vseqr    (axi4lite_vsequencer)
     ├── predictor  (uvm_reg_predictor)       ← RAL mirror updater
     └── regblock  (axi4lite_reg_block)       [uvm_object, not a component]
 ```
@@ -136,7 +138,10 @@ axi4lite_slave (DUT)
          │         run_phase pairs actual+expected; compares; DPI cross-checks
          │
          ├──► cov.analysis_export                 (uvm_subscriber)
-         │         functional coverage sampling
+         │         functional coverage sampling (timing coverpoints included)
+         │
+         ├──► perf_mon.analysis_export            (uvm_subscriber — §2.4)
+         │         latency tracking; SLA uvm_warning on violation
          │
          └──► predictor.bus_in                    (uvm_reg_predictor)
                    keeps RAL mirror values in sync
@@ -292,6 +297,9 @@ typedef at package scope.
 | `strb` | `logic [3:0]` | `rand` | Byte enables (ignored for reads) |
 | `resp` | `logic [1:0]` | — | Response: `2'b00` = OKAY, `2'b10` = SLVERR; filled by driver |
 | `inject_delay` | `int unsigned` | `rand` | Clock cycles of idle before the transaction starts |
+| `start_time_ps` | `longint unsigned` | — | Monitor-stamped transaction start time (ps); AW/AR handshake moment |
+| `end_time_ps` | `longint unsigned` | — | Monitor-stamped transaction end time (ps); B/R handshake moment |
+| `aw_to_w_cycles` | `int unsigned` | — | Cycles between AW and W handshakes (writes only); computed by monitor |
 
 #### Constraints
 
@@ -449,10 +457,15 @@ simulation run. The `join` is non-returning because both forked tasks run
 1. `@(vif.monitor_cb iff (awvalid && awready))` — edge-triggered wait for the
    AW handshake (both sides asserted simultaneously on the monitor sampling edge).
 2. Creates a new `axi4lite_seq_item`, sets `access = UVM_WRITE`, captures `awaddr`.
+   Stamps `item.start_time_ps = longint'($realtime * 1000.0)` and records
+   `aw_time_ns = $realtime` for gap measurement.
 3. `@(vif.monitor_cb iff (wvalid && wready))` — waits for W handshake.
-4. Captures `wdata`, `wstrb`.
+4. Captures `wdata`, `wstrb`. Computes
+   `item.aw_to_w_cycles = int'(($realtime - aw_time_ns) / CLK_PERIOD_NS + 0.5)`.
+   `CLK_PERIOD_NS` is a `localparam real = 10.0` (one 100 MHz clock period).
 5. `@(vif.monitor_cb iff (bvalid && bready))` — waits for B handshake.
-6. Captures `bresp`, calls `ap.write(item)`.
+6. Captures `bresp`. Stamps `item.end_time_ps = longint'($realtime * 1000.0)`.
+   Calls `ap.write(item)`.
 
 **Design note:** The monitor collects one complete logical write transaction
 (AW + W + B) and emits a single item. This matches what the scoreboard expects:
@@ -466,7 +479,9 @@ at a time (no outstanding writes), which is correct for this DUT.
 #### `monitor_reads()`
 
 1. Waits for AR handshake; captures `araddr`.
+   Stamps `item.start_time_ps = longint'($realtime * 1000.0)`.
 2. Waits for R handshake; captures `rdata`, `rresp`.
+   Stamps `item.end_time_ps = longint'($realtime * 1000.0)`.
 3. Calls `ap.write(item)`.
 
 ---
@@ -858,6 +873,19 @@ option.per_instance = 1    ← separate coverage db entry per class instance
 option.goal         = 90   ← 90% coverage goal
 ```
 
+Sample signature (§2.4 extended):
+```systemverilog
+with function sample(
+    uvm_access_e     access,
+    logic [1:0]      addr_idx,
+    logic [3:0]      strb,
+    logic [1:0]      resp,
+    int unsigned     delay,
+    int unsigned     aw_to_w,       // cycles between AW and W handshakes
+    longint unsigned latency_ps     // end-to-end transaction latency
+)
+```
+
 **Coverpoints:**
 
 | Name | Covers |
@@ -867,6 +895,8 @@ option.goal         = 90   ← 90% coverage goal
 | `cp_strb` | Full-word (0xF), each individual byte lane (0x1/2/4/8), and all other multi-byte combos (1 `mixed` bin) |
 | `cp_resp` | OKAY (`2'b00`) vs. SLVERR (`2'b10`) |
 | `cp_delay` | Zero delay, low (1–2), high (3+) |
+| `cp_aw_w_gap` | AW-to-W gap: same cycle (0), 1 cycle, 2–4 cycles, 5+ cycles — exercises both WS_AW and WS_W FSM paths |
+| `cp_latency` | End-to-end latency: fast (≤50 ns), medium (51–200 ns), slow (>200 ns) |
 
 **Crosses:**
 
@@ -874,6 +904,7 @@ option.goal         = 90   ← 90% coverage goal
 |---|---|---|
 | `cx_access_addr` | `cp_access × cp_addr` | 8 bins: every register seen by both read and write |
 | `cx_wr_strb` | `cp_access × cp_strb` | `ignore_bins rd_strb = binsof(cp_access.rd)` — suppresses all read bins from the strb cross since byte enables are irrelevant for reads |
+| `cx_resp_addr` | `cp_resp × cp_addr` | Ensures SLVERR is not only tested at one address; verifies OOB response coverage |
 
 `get_inst_coverage()` is called in `extract_phase` to report the final
 functional coverage percentage. `extract_phase` is the correct phase for
@@ -881,7 +912,62 @@ collecting final metrics — it runs after all `run_phase` activity has finished
 
 ---
 
-### 9.5 Environment — `axi4lite_env`
+### 9.5 Performance Monitor — `axi4lite_perf_monitor`
+
+`extends uvm_subscriber #(axi4lite_seq_item)`
+
+Subscribes to the monitor's analysis port. For every completed transaction it
+updates running latency statistics and fires a `uvm_warning` when the DUT
+response exceeds a configurable SLA threshold. Reports aggregate results in
+`report_phase`.
+
+#### Fields
+
+| Field | Default | Purpose |
+|---|---|---|
+| `write_sla_ps` | 200,000 ps (200 ns) | Write transaction SLA; override via `config_db` |
+| `read_sla_ps` | 100,000 ps (100 ns) | Read transaction SLA; override via `config_db` |
+| `total_write_lat_ps` | 0 | Accumulated write latency for average computation |
+| `total_read_lat_ps` | 0 | Accumulated read latency for average computation |
+| `max_write_lat_ps` | 0 | Peak observed write latency |
+| `max_read_lat_ps` | 0 | Peak observed read latency |
+| `write_count` / `read_count` | 0 | Transaction counts per direction |
+
+#### `build_phase`
+
+Reads `write_sla_ps` and `read_sla_ps` from `config_db` using `void'(get(...))`.
+The `void'()` cast silently ignores a config miss (the defaults remain intact).
+
+#### `write(t)`
+
+Skips items where `t.end_time_ps == 0 || t.start_time_ps == 0` (timing was not
+captured, e.g., items from before timing support was added). Otherwise:
+
+```
+lat = t.end_time_ps - t.start_time_ps
+if UVM_WRITE: accumulate total, update max, uvm_warning if lat > write_sla_ps
+if UVM_READ:  accumulate total, update max, uvm_warning if lat > read_sla_ps
+```
+
+#### `report_phase`
+
+Prints one line per direction (if count > 0):
+```
+[PERF] Write: count=N  avg=X ps  max=Y ps  SLA=200000 ps
+[PERF] Read:  count=N  avg=X ps  max=Y ps  SLA=100000 ps
+```
+
+Average is computed as integer division `total / count` — sufficient precision
+for this diagnostic purpose.
+
+**SLA configurability:** Override thresholds from the test:
+```systemverilog
+uvm_config_db #(int unsigned)::set(this, "env.perf_mon", "write_sla_ps", 100_000);
+```
+
+---
+
+### 9.6 Environment — `axi4lite_env`
 
 `extends uvm_env`
 
@@ -912,12 +998,13 @@ reference counting once the references in predictor/map are established).
 ```
 agent.ap → sb_env.predictor.analysis_export   (uvm_subscriber — shadow predictor)
 agent.ap → sb_env.checker.actual_imp          (uvm_analysis_imp_actual)
-agent.ap → cov.analysis_export                (uvm_subscriber — coverage)
+agent.ap → cov.analysis_export                (uvm_subscriber — functional coverage)
+agent.ap → perf_mon.analysis_export           (uvm_subscriber — latency/SLA tracking)
 agent.ap → predictor.bus_in                   (uvm_reg_predictor — RAL mirror)
 vseqr.axi_sqr = agent.sqr                     (virtual sequencer pointer)
 ```
 
-Analysis ports support multiple connections (fan-out). All four connections
+Analysis ports support multiple connections (fan-out). All five connections
 from `agent.ap` are active simultaneously. The internal `predictor.ap →
 checker.expected_imp` connection is established in `axi4lite_sb_env.connect_phase`.
 
@@ -1213,6 +1300,8 @@ Reports the number of errors caught by `axi4lite_report_catcher`.
 | `axi4lite_override_test` | `rand_seq(10)` | Factory type override applied in `build_phase`; all items get `err_seq_item` → SLVERR addresses |
 | `axi4lite_callback_test` | `rand_seq(30)` | `err_inject_cbs` registered with 30% injection rate; driver delays are randomly added |
 | `axi4lite_priority_test` | `priority_seq`, `rand_seq(20)` | Background traffic in `fork-join_none`; priority sequence acquires lock; `wait fork` ensures completion |
+| `axi4lite_coverage_test` | `rand_seq(batch_size)` × N | CDV loop: repeats 25-txn random batches calling `$get_coverage()` until ≥90% or 20 iterations |
+| `axi4lite_perf_test` | `rand_seq(100)` | 100 random transactions; `perf_mon.report_phase` prints avg/max latency and SLA results |
 
 #### `axi4lite_ral_test` — built-in sequence detail
 
@@ -1543,6 +1632,8 @@ Where to find each feature in the current codebase:
 | `cross` with `ignore_bins` | `tb/env/axi4lite_env_pkg.sv:258` |
 | `get_inst_coverage()` | `tb/env/axi4lite_env_pkg.sv:272` |
 | `option.per_instance`, `option.goal` | `tb/env/axi4lite_env_pkg.sv:230–231` |
+| `$get_coverage()` (CDV loop) | `tb/tests/axi4lite_test_pkg.sv:axi4lite_coverage_test` |
+| `$realtime` (ns → ps timing) | `tb/agents/axi4lite_agent_pkg.sv:axi4lite_monitor` |
 | FSM enum typedef | `rtl/axi4lite_slave.sv:24–28, 33–36` |
 
 ### UVM
@@ -1573,6 +1664,7 @@ Where to find each feature in the current codebase:
 | Nested `uvm_env` | `tb/env/axi4lite_sb_pkg.sv:axi4lite_sb_env` |
 | `uvm_subscriber` (predictor) | `tb/env/axi4lite_sb_pkg.sv:axi4lite_predictor` |
 | `uvm_subscriber` (coverage) | `tb/env/axi4lite_env_pkg.sv:axi4lite_coverage` |
+| `uvm_subscriber` (SLA monitor) | `tb/env/axi4lite_env_pkg.sv:axi4lite_perf_monitor` |
 | `uvm_reg_predictor` | `tb/env/axi4lite_env_pkg.sv:axi4lite_env.build_phase` |
 | `print_topology()` | `tb/env/axi4lite_env_pkg.sv:start_of_simulation_phase` |
 | `uvm_reg`, `uvm_reg_field` | `tb/ral/axi4lite_ral_pkg.sv` |

@@ -41,8 +41,9 @@ tb/
                            uvm_comparer (show_max), axi4lite_checker, nested
                            axi4lite_sb_env (uvm_env)
     axi4lite_env_pkg.sv    Error-inject callback, report_catcher, virtual sequencer,
-                           coverage (cross, ignore_bins),
-                           env (sb_env + RAL predictor, print_topology)
+                           coverage (cross, ignore_bins, timing coverpoints, $get_coverage),
+                           perf_monitor (SLA latency tracking, $realtime, uvm_warning),
+                           env (sb_env + perf_mon + RAL predictor, print_topology)
   sequences/
     axi4lite_seq_lib_pkg.sv  base_seq (write_reg/read_reg helpers), write/read/
                               wr_rd/rand (randcase) / strb / priority (lock/grab) /
@@ -52,7 +53,8 @@ tb/
     axi4lite_test_pkg.sv   base_test ($value$plusargs, report_catcher, factory print),
                            smoke / rand / ro / w1c / strb / ral (hw_reset_seq,
                            bit_bash_seq) / stress (vseq) / override (type_override) /
-                           callback / priority tests
+                           callback / priority / coverage ($get_coverage CDV loop) /
+                           perf (SLA latency) tests
   top/
     tb_top.sv              DPI import, SVA bind, config_db wiring, VCD/SHM waves,
                            timeout guard
@@ -80,7 +82,8 @@ sim/
 | Synchronization| `uvm_event_pool`, `uvm_barrier`, `fork-join_any`, `disable fork`        |
 | Reporting      | `uvm_report_catcher`, error counting/suppression                        |
 | Phases         | build, connect, start_of_sim, end_of_elab, run, extract, report         |
-| Coverage       | Covergroup with `cross`, `ignore_bins`, `get_inst_coverage()`           |
+| Coverage       | Covergroup with `cross`, `ignore_bins`, `get_inst_coverage()`, timing coverpoints, `$get_coverage()` CDV loop |
+| Performance    | `uvm_subscriber` SLA monitor, `$realtime` latency capture, `config_db`-configurable thresholds |
 
 ## SystemVerilog features demonstrated
 
@@ -110,7 +113,7 @@ make xcelium
 # Specific test + seed
 make xcelium TEST=axi4lite_rand_test SEED=42
 
-# All 9 tests
+# All 11 tests
 make regression
 
 # Random test across 10 seeds
@@ -152,3 +155,5 @@ make cov_report
 | `axi4lite_override_test`    | Factory type override → err_seq_item (SLVERR)     |
 | `axi4lite_callback_test`    | Error-injection callback, random delay injection  |
 | `axi4lite_priority_test`    | Sequencer lock/grab with background traffic       |
+| `axi4lite_coverage_test`    | CDV loop: `$get_coverage()` until 90% goal        |
+| `axi4lite_perf_test`        | SLA latency tracking via `axi4lite_perf_monitor`  |
