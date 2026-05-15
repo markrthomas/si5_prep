@@ -53,10 +53,11 @@ and the specific SV/UVM features each piece demonstrates.
     - 11.7 [Byte-Lane Stress Sequence](#117-byte-lane-stress--axi4lite_strb_seq)
     - 11.8 [Directed Sequence (randsequence)](#118-directed-sequence--axi4lite_directed_seq)
     - 11.9 [Priority Sequence](#119-priority-sequence--axi4lite_priority_seq)
-    - 11.10 [RAL Sequence](#1110-ral-sequence--axi4lite_ral_seq)
-    - 11.11 [Virtual Sequence Base](#1111-virtual-sequence-base--axi4lite_vseq_base)
-    - 11.12 [Stress Virtual Sequence](#1112-stress-virtual-sequence--axi4lite_stress_vseq)
-    - 11.13 [Back-Pressure Virtual Sequence](#1113-back-pressure-virtual-sequence--axi4lite_bp_seq)
+    - 11.10 [Backdoor Access Sequence](#1110-backdoor-access-sequence--axi4lite_backdoor_seq)
+    - 11.11 [RAL Sequence (custom)](#1111-ral-sequence-custom--axi4lite_ral_seq)
+    - 11.12 [Virtual Sequence Base](#1112-virtual-sequence-base--axi4lite_vseq_base)
+    - 11.13 [Stress Virtual Sequence](#1113-stress-virtual-sequence--axi4lite_stress_vseq)
+    - 11.14 [Back-Pressure Virtual Sequence](#1114-back-pressure-virtual-sequence--axi4lite_bp_seq)
 12. [Test Package — `axi4lite_test_pkg`](#12-test-package--axi4lite_test_pkg)
 13. [TB Top — `tb_top`](#13-tb-top--tb_top)
 14. [DPI-C Golden Model — `axi4lite_dpi.c`](#14-dpi-c-golden-model--axi4lite_dpic)
@@ -572,14 +573,57 @@ configure(parent_reg, size, lsb_pos, access_type, volatile, reset,
 | REG2 (0x08) | `axi4lite_reg2` | `"RO"` | `32'hDEAD_BEEF` | No |
 | REG3 (0x0C) | `axi4lite_reg3` | `"W1C"` | `32'hFFFF_FFFF` | Yes |
 
-All four register classes pass `UVM_NO_COVERAGE` to `super.new()` because
-per-register coverage is not yet implemented (see PLAN.md §2.6.3).
+Register classes use `UVM_CVR_ALL` in `super.new()` to enable all built-in
+coverage types. `axi4lite_reg0` additionally overrides `sample()` with a
+per-register covergroup (§2.6.3).
 
-**REG3 limitation:** The UVM RAL standard access type `"W1C"` models
-write-1-clears correctly but does not model the DUT's clear-on-read (RC)
-behavior. When the RAL reads REG3, the RAL mirror is not automatically cleared.
-The scoreboard's shadow model handles the clear-on-read side effect correctly
-independently of the RAL.
+**REG3 custom field type (§2.6.2):** `axi4lite_reg3.build()` creates its field
+as `axi4lite_w1c_rc_field` instead of the built-in `uvm_reg_field`. This subclass
+overrides `post_read()` to call `predict('0)` after every successful read,
+mirroring the DUT's clear-on-read (RC) side effect in the RAL. The scoreboard's
+independent shadow model continues to handle RC as before.
+
+### Per-Register Covergroup — `axi4lite_reg0.reg0_cg`
+
+`axi4lite_reg0` demonstrates the per-register coverage pattern (§2.6.3):
+
+```systemverilog
+covergroup reg0_cg with function sample(uvm_reg_data_t data, bit is_read);
+    option.per_instance = 1;
+    cp_access: coverpoint is_read { bins wr = {0}; bins rd = {1}; }
+    cp_data: coverpoint data[31:0] {
+        bins zero     = {32'h0};
+        bins all_ones = {32'hFFFF_FFFF};
+        bins others   = default;
+    }
+endgroup
+```
+
+The `sample()` virtual function override is the UVM hook point:
+```systemverilog
+virtual function void sample(uvm_reg_data_t data, uvm_reg_data_t byte_en,
+                              bit is_read, uvm_reg_map map);
+    reg0_cg.sample(data, is_read);
+endfunction
+```
+
+UVM calls `sample()` automatically after each frontdoor access when `UVM_CVR_ALL`
+is enabled. The `with function sample(...)` covergroup form allows explicit
+argument passing rather than relying on class field sampling.
+
+### HDL Backdoor Paths — `axi4lite_reg_block`
+
+`add_hdl_path_slice()` registered before `lock_model()` (§2.6.1):
+```systemverilog
+reg0.add_hdl_path_slice("tb_top.dut.reg0", 0, 32);
+reg1.add_hdl_path_slice("tb_top.dut.reg1", 0, 32);
+reg3.add_hdl_path_slice("tb_top.dut.reg3", 0, 32);
+```
+
+The three arguments are: HDL path string, LSB position (0), and width (32).
+REG2 has no path because it is a constant (`0xDEAD_BEEF` in RTL combinational
+logic, not a register flop). The paths enable `poke()`, `peek()`, and
+`.path(UVM_BACKDOOR)` read/write operations in sequences and tests.
 
 ---
 
@@ -1415,7 +1459,28 @@ atomically to completion before the background traffic resumes.
 
 ---
 
-### 11.10 RAL Sequence — `axi4lite_ral_seq`
+### 11.10 Backdoor Access Sequence — `axi4lite_backdoor_seq`
+
+`extends uvm_sequence` (no item parameter — RAL sequences run on any sequencer)
+
+Demonstrates `UVM_FRONTDOOR` vs `UVM_BACKDOOR` (§2.6.1) in two patterns:
+
+1. **Frontdoor write → backdoor read**: Writes `0xFEED_FACE` to `reg0` via the
+   bus (`UVM_FRONTDOOR`), then reads back via HDL path (`UVM_BACKDOOR`). Compares
+   the two values and issues `uvm_error` on mismatch.
+
+2. **Backdoor poke → frontdoor read**: Calls `regblock.reg1.poke(status, 32'hC0DE_C0DE)`
+   — a direct HDL force-release that bypasses the bus entirely. Then reads via
+   frontdoor and verifies the poked value is visible. This confirms that poke
+   reaches the physical RTL and is not just a mirror update.
+
+`poke()` is the counterpart to `write()`: it uses the `add_hdl_path_slice` path
+registered in the block's `build()` to directly force the RTL signal value
+without consuming any simulation cycles on the bus.
+
+---
+
+### 11.11 RAL Sequence (custom) — `axi4lite_ral_seq`
 
 `extends uvm_sequence` (not parameterized — RAL sequences start on any sequencer).
 
@@ -1434,7 +1499,7 @@ internal sequence, which is required for proper objection and phase management.
 
 ---
 
-### 11.11 Virtual Sequence Base — `axi4lite_vseq_base`
+### 11.12 Virtual Sequence Base — `axi4lite_vseq_base`
 
 `extends uvm_sequence`  
 `\`uvm_declare_p_sequencer(axi4lite_vsequencer)`
@@ -1458,7 +1523,7 @@ the virtual sequence holds the objection, and the subsequence runs under it.
 
 ---
 
-### 11.12 Stress Virtual Sequence — `axi4lite_stress_vseq`
+### 11.13 Stress Virtual Sequence — `axi4lite_stress_vseq`
 
 `extends axi4lite_vseq_base`
 
@@ -1500,7 +1565,7 @@ a known simplification.
 
 ---
 
-### 11.13 Back-Pressure Virtual Sequence — `axi4lite_bp_seq`
+### 11.14 Back-Pressure Virtual Sequence — `axi4lite_bp_seq`
 
 `extends axi4lite_vseq_base`
 
@@ -1603,6 +1668,7 @@ Reports the number of errors caught by `axi4lite_report_catcher`.
 | `axi4lite_lib_test` | `axi4lite_seq_library` (20–40 runs) | `UVM_SEQ_LIB_RAND` mode; randomly selects from 9 registered sequences including corner cases |
 | `axi4lite_backpressure_test` | `axi4lite_bp_seq` (40 txns) | Sets `BP_RANDOM` on B-channel, `BP_NEVER_READY` on R-channel in `build_phase`; `handle_b/r_channel` tasks apply stall policy |
 | `axi4lite_proto_err_test` | `axi4lite_rand_seq(40)` | Registers `axi4lite_proto_err_cbs`; 30% glitch + 10% strb-corrupt injection; demonstrates class-scope enum typedef and `dist` constraint |
+| `axi4lite_backdoor_test` | `axi4lite_backdoor_seq`, inline RAL ops | Frontdoor→backdoor compare; `poke()` verify; REG3 W1C+RC `post_read` mirror check |
 
 #### `axi4lite_ral_test` — built-in sequence detail
 
@@ -1986,6 +2052,13 @@ Where to find each feature in the current codebase:
 | `get_mirrored_value()` | `tb/sequences/axi4lite_seq_lib_pkg.sv:201` |
 | `uvm_reg_hw_reset_seq` | `tb/tests/axi4lite_test_pkg.sv:207` |
 | `uvm_reg_bit_bash_seq` | `tb/tests/axi4lite_test_pkg.sv:212` |
+| `UVM_CVR_ALL` (reg coverage enable) | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_reg_block.new()` |
+| `uvm_reg.sample()` override | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_reg0` |
+| Per-register covergroup (`with function sample`) | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_reg0.reg0_cg` |
+| `add_hdl_path_slice` | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_reg_block.build()` |
+| `UVM_FRONTDOOR` / `UVM_BACKDOOR` | `tb/sequences/axi4lite_seq_lib_pkg.sv:axi4lite_backdoor_seq` |
+| `poke()` / `peek()` | `tb/sequences/axi4lite_seq_lib_pkg.sv:axi4lite_backdoor_seq` |
+| `uvm_reg_field` virtual method override (`post_read`) | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_w1c_rc_field` |
 | Virtual sequencer | `tb/env/axi4lite_env_pkg.sv:axi4lite_vsequencer` |
 | `uvm_declare_p_sequencer` | `tb/sequences/axi4lite_seq_lib_pkg.sv:221` |
 | `uvm_event_pool::get_global` | `tb/sequences/axi4lite_seq_lib_pkg.sv:243`, `tb/tests/axi4lite_test_pkg.sv:234` |

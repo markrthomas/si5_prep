@@ -10,18 +10,40 @@ package axi4lite_ral_pkg;
 
     // ================================================================== //
     // REG0 — 32-bit R/W, reset = 0x0                                     //
+    // §2.6.3: per-register covergroup + UVM_CVR_ALL + sample() override  //
     // ================================================================== //
     class axi4lite_reg0 extends uvm_reg;
         `uvm_object_utils(axi4lite_reg0)
         rand uvm_reg_field data_f;
 
+        // Covergroup uses 'with function sample' form — explicit sample call
+        // in the sample() override below passes the captured data value.
+        covergroup reg0_cg with function sample(uvm_reg_data_t data, bit is_read);
+            option.per_instance = 1;
+            cp_access: coverpoint is_read { bins wr = {0}; bins rd = {1}; }
+            cp_data: coverpoint data[31:0] {
+                bins zero     = {32'h0};
+                bins all_ones = {32'hFFFF_FFFF};
+                bins others   = default;
+            }
+        endgroup
+
         function new(string name = "axi4lite_reg0");
-            super.new(name, 32, UVM_NO_COVERAGE);
+            super.new(name, 32, UVM_CVR_ALL);
+            reg0_cg = new();
         endfunction
 
         function void build();
             data_f = uvm_reg_field::type_id::create("data_f");
             data_f.configure(this, 32, 0, "RW", 0, 32'h0, 1, 1, 1);
+        endfunction
+
+        // UVM calls sample() after each frontdoor access to collect coverage
+        virtual function void sample(uvm_reg_data_t  data,
+                                      uvm_reg_data_t  byte_en,
+                                      bit             is_read,
+                                      uvm_reg_map     map);
+            reg0_cg.sample(data, is_read);
         endfunction
     endclass
 
@@ -33,7 +55,7 @@ package axi4lite_ral_pkg;
         rand uvm_reg_field data_f;
 
         function new(string name = "axi4lite_reg1");
-            super.new(name, 32, UVM_NO_COVERAGE);
+            super.new(name, 32, UVM_CVR_ALL);
         endfunction
 
         function void build();
@@ -50,7 +72,7 @@ package axi4lite_ral_pkg;
         uvm_reg_field data_f;
 
         function new(string name = "axi4lite_reg2");
-            super.new(name, 32, UVM_NO_COVERAGE);
+            super.new(name, 32, UVM_CVR_ALL);
         endfunction
 
         function void build();
@@ -60,20 +82,39 @@ package axi4lite_ral_pkg;
     endclass
 
     // ================================================================== //
-    // REG3 — 32-bit W1C, reset = 0xFFFF_FFFF                             //
-    // Note: clear-on-read (RC) is handled by the scoreboard shadow model  //
-    // since UVM RAL has no built-in W1C+RC combined access type.         //
+    // Custom W1C+RC field type — §2.6.2                                  //
+    // UVM built-in "W1C" models write-1-clears only; clear-on-read (RC) //
+    // is not supported natively. This subclass overrides post_read() to  //
+    // set the field mirror to 0 after every successful read, matching    //
+    // the DUT's RC side-effect in the RAL mirror.                        //
+    // ================================================================== //
+    class axi4lite_w1c_rc_field extends uvm_reg_field;
+        `uvm_object_utils(axi4lite_w1c_rc_field)
+
+        function new(string name = "axi4lite_w1c_rc_field");
+            super.new(name);
+        endfunction
+
+        virtual task post_read(uvm_reg_item rw);
+            if (rw.status == UVM_IS_OK)
+                void'(predict('0));  // mirror the clear-on-read side effect
+        endtask
+    endclass
+
+    // ================================================================== //
+    // REG3 — 32-bit W1C+RC, reset = 0xFFFF_FFFF                         //
+    // §2.6.2: uses axi4lite_w1c_rc_field to model RC via post_read()    //
     // ================================================================== //
     class axi4lite_reg3 extends uvm_reg;
         `uvm_object_utils(axi4lite_reg3)
         rand uvm_reg_field data_f;
 
         function new(string name = "axi4lite_reg3");
-            super.new(name, 32, UVM_NO_COVERAGE);
+            super.new(name, 32, UVM_CVR_ALL);
         endfunction
 
         function void build();
-            data_f = uvm_reg_field::type_id::create("data_f");
+            data_f = axi4lite_w1c_rc_field::type_id::create("data_f");  // §2.6.2
             // W1C: writing 1 clears the bit; reset value = all ones
             data_f.configure(this, 32, 0, "W1C", 0, 32'hFFFF_FFFF, 1, 1, 1);
         endfunction
@@ -93,7 +134,7 @@ package axi4lite_ral_pkg;
         uvm_reg_map axi4lite_map;
 
         function new(string name = "axi4lite_reg_block");
-            super.new(name, UVM_NO_COVERAGE);
+            super.new(name, UVM_CVR_ALL);  // §2.6.3: enable all built-in coverage
         endfunction
 
         function void build();
@@ -118,6 +159,12 @@ package axi4lite_ral_pkg;
             axi4lite_map.add_reg(reg1, 32'h04, "RW");
             axi4lite_map.add_reg(reg2, 32'h08, "RO");
             axi4lite_map.add_reg(reg3, 32'h0C, "W1C");
+
+            // §2.6.1: HDL paths for simulator backdoor access (poke/peek)
+            // Paths reference the actual RTL signal names in the DUT hierarchy
+            reg0.add_hdl_path_slice("tb_top.dut.reg0", 0, 32);
+            reg1.add_hdl_path_slice("tb_top.dut.reg1", 0, 32);
+            reg3.add_hdl_path_slice("tb_top.dut.reg3", 0, 32);
 
             lock_model();
         endfunction

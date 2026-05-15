@@ -418,6 +418,37 @@ package axi4lite_test_pkg;
     endclass
 
     // ================================================================== //
+    // RAL backdoor test — §2.6.1/§2.6.2                                  //
+    // Exercises frontdoor write→backdoor read, backdoor poke→frontdoor  //
+    // read. Also implicitly tests axi4lite_w1c_rc_field post_read() via //
+    // the RAL mirror update after reading REG3.                          //
+    // ================================================================== //
+    class axi4lite_backdoor_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_backdoor_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_backdoor_seq bd;
+            uvm_status_e          status;
+            uvm_reg_data_t        rval;
+            phase.raise_objection(this, "backdoor_test started");
+
+            bd          = axi4lite_backdoor_seq::type_id::create("bd");
+            bd.regblock = env.regblock;
+            bd.start(env.agent.sqr);
+
+            // Exercise W1C+RC custom field: write to clear lower 16, read (RC clears)
+            env.regblock.reg3.write(status, 32'h0000_FFFF, .parent(null));
+            env.regblock.reg3.read(status, rval, .path(UVM_FRONTDOOR), .parent(null));
+            `uvm_info("BD_TEST", $sformatf(
+                "reg3 after W1C+read: mirror=0x%08h  read=0x%08h",
+                env.regblock.reg3.get_mirrored_value(), rval), UVM_NONE)
+
+            phase.drop_objection(this, "backdoor_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
     // Back-pressure test — §2.5.1                                        //
     // Configures BP_RANDOM on B-channel and BP_NEVER_READY on R-channel, //
     // then drives mixed traffic to exercise the back-pressure driver     //

@@ -102,6 +102,7 @@ regression:
 	$(MAKE) xcelium TEST=axi4lite_lib_test           SEED=$(SEED)
 	$(MAKE) xcelium TEST=axi4lite_backpressure_test  SEED=$(SEED)
 	$(MAKE) xcelium TEST=axi4lite_proto_err_test     SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_backdoor_test      SEED=$(SEED)
 
 rand_regress:
 	@for s in $(shell seq 1 $(N)); do \
@@ -186,7 +187,7 @@ help:
 	@echo "   questa         Compile + sim with Questa"
 	@echo "   vcs            Compile + sim with Synopsys VCS"
 	@echo "   waves          Xcelium with waveform dump"
-	@echo "   regression     All 14 tests, one seed"
+	@echo "   regression     All 15 tests, one seed"
 	@echo "   rand_regress   rand_test across N seeds (default N=5)"
 	@echo "   cov_report     Generate HTML coverage report (Xcelium)"
 	@echo ""

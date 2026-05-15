@@ -193,6 +193,59 @@ package axi4lite_seq_lib_pkg;
     endclass
 
     // ================================================================== //
+    // Backdoor access sequence — §2.6.1                                   //
+    // Demonstrates UVM_FRONTDOOR vs UVM_BACKDOOR via HDL path access.    //
+    // Writes via frontdoor, reads back via backdoor to compare.          //
+    // Uses poke() to write directly via HDL path, then verifies via      //
+    // frontdoor read. Requires add_hdl_path_slice() set in reg_block.   //
+    // ================================================================== //
+    class axi4lite_backdoor_seq extends uvm_sequence;
+        `uvm_object_utils(axi4lite_backdoor_seq)
+
+        axi4lite_reg_block regblock;  // set by test before start()
+
+        function new(string name = "axi4lite_backdoor_seq"); super.new(name); endfunction
+
+        task body();
+            uvm_status_e   status;
+            uvm_reg_data_t fr_val, bd_val;
+
+            if (regblock == null)
+                `uvm_fatal("BD_SEQ", "regblock handle not set before start()")
+
+            // --- Frontdoor write → backdoor read comparison ---
+            regblock.reg0.write(status, 32'hFEED_FACE, .parent(this));
+            if (status != UVM_IS_OK)
+                `uvm_error("BD_SEQ", "Frontdoor write to reg0 failed")
+
+            regblock.reg0.read(status, fr_val, .path(UVM_FRONTDOOR), .parent(this));
+            regblock.reg0.read(status, bd_val, .path(UVM_BACKDOOR));
+
+            `uvm_info("BD_SEQ", $sformatf(
+                "reg0: frontdoor=0x%08h  backdoor=0x%08h  %s",
+                fr_val, bd_val, (fr_val === bd_val) ? "MATCH" : "MISMATCH"), UVM_NONE)
+
+            if (fr_val !== bd_val)
+                `uvm_error("BD_SEQ", $sformatf(
+                    "reg0 mismatch: frontdoor=0x%08h  backdoor=0x%08h",
+                    fr_val, bd_val))
+
+            // --- Backdoor poke → frontdoor read verification ---
+            regblock.reg1.poke(status, 32'hC0DE_C0DE);
+
+            regblock.reg1.read(status, fr_val, .path(UVM_FRONTDOOR), .parent(this));
+
+            `uvm_info("BD_SEQ", $sformatf(
+                "reg1: poked=0xC0DEC0DE  frontdoor_read=0x%08h  %s",
+                fr_val, (fr_val === 32'hC0DE_C0DE) ? "MATCH" : "MISMATCH"), UVM_NONE)
+
+            if (fr_val !== 32'hC0DE_C0DE)
+                `uvm_error("BD_SEQ", $sformatf(
+                    "reg1 poke mismatch: 0x%08h != 0xC0DEC0DE", fr_val))
+        endtask
+    endclass
+
+    // ================================================================== //
     // RAL-based register access sequence                                   //
     // ================================================================== //
     class axi4lite_ral_seq extends uvm_sequence;

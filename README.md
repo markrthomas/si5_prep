@@ -34,7 +34,9 @@ tb/
                            callback base (axi4lite_drv_cbs), driver (uvm_do_callbacks,
                            put_response), monitor (fork-join), agent (config-driven)
   ral/
-    axi4lite_ral_pkg.sv    UVM RAL: reg0/1/2/3 classes, reg_block, reg_adapter
+    axi4lite_ral_pkg.sv    UVM RAL: reg0/1/2/3 classes + per-reg covergroup (reg0),
+                         axi4lite_w1c_rc_field (post_read RC mirror), reg_block
+                         with UVM_CVR_ALL + HDL paths, reg_adapter
   env/
     axi4lite_sb_pkg.sv     Checker/predictor split: uvm_analysis_imp_decl(_actual/
                            _expected), uvm_subscriber predictor (SV shadow model),
@@ -82,7 +84,9 @@ sim/
 | Factory        | `type_id::create`, type override (`set_type_override`), `print()`       |
 | Config         | Config object via `config_db`, `check_cfg()`, `get_full_name()`         |
 | RAL            | `uvm_reg`, `uvm_reg_block`, `uvm_reg_map`, `uvm_reg_adapter`,           |
-|                | `uvm_reg_predictor`, `hw_reset_seq`, `bit_bash_seq`                     |
+|                | `uvm_reg_predictor`, `hw_reset_seq`, `bit_bash_seq`,                    |
+|                | `UVM_CVR_ALL`, `add_hdl_path_slice`, `poke()`/`UVM_BACKDOOR`,          |
+|                | custom `uvm_reg_field` subclass (`post_read`), per-register covergroup  |
 | Callbacks      | `uvm_callback`, `uvm_register_cb`, `uvm_do_callbacks`, `uvm_callbacks::add` |
 | Sequences      | `uvm_do_with`, `uvm_create/send`, `get_response`, `randcase`,           |
 |                | `randsequence`, `uvm_sequence_library`, `uvm_add_to_seq_lib`,           |
@@ -110,6 +114,11 @@ sim/
 | `dist` constraint      | `axi4lite_proto_err_cbs.c_err_dist`           |
 | Dynamic arrays/queues  | scoreboard (`txn_log` assoc array, `strb_vals` queue) |
 | `$cast`                | RAL adapter `bus2reg`                         |
+| `uvm_reg.sample()`     | `axi4lite_reg0` per-register covergroup       |
+| `UVM_CVR_ALL`          | `axi4lite_reg_block`                          |
+| `add_hdl_path_slice`   | `axi4lite_reg_block.build()`                  |
+| `poke()` / `UVM_BACKDOOR` | `axi4lite_backdoor_seq`                    |
+| `uvm_reg_field` override (`post_read`) | `axi4lite_w1c_rc_field`       |
 | `fork-join{_any,_none}`| monitor, stress vseq, priority test           |
 | Semaphore              | `axi4lite_err_inject_cbs.throttle`            |
 | `$value$plusargs`      | base_test, tb_top timeout/reset               |
@@ -125,7 +134,7 @@ make xcelium
 # Specific test + seed
 make xcelium TEST=axi4lite_rand_test SEED=42
 
-# All 14 tests
+# All 15 tests
 make regression
 
 # Random test across 10 seeds
@@ -172,3 +181,4 @@ make cov_report
 | `axi4lite_lib_test`         | `uvm_sequence_library` random selection (20–40 sequences)   |
 | `axi4lite_backpressure_test` | `BP_RANDOM` on B-channel + `BP_NEVER_READY` on R-channel    |
 | `axi4lite_proto_err_test`   | Class-scope enum typedef + `dist` constraint; glitch/corrupt injection |
+| `axi4lite_backdoor_test`    | RAL frontdoor/backdoor compare; `poke()` + frontdoor verify; W1C+RC mirror |

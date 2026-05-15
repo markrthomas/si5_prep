@@ -475,7 +475,7 @@ state machine, `rand_mode`/`constraint_mode` toggling
 
 ---
 
-### 2.6 RAL Enhancement: Backdoor Access & Custom Access Type  *(P2 — 1 day)*
+### 2.6 RAL Enhancement: Backdoor Access & Custom Access Type  *(P2 — 1 day)* ✓ DONE
 
 #### 2.6.1 DPI Backdoor Path
 
