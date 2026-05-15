@@ -1,0 +1,1466 @@
+# TB Architecture Guide — AXI4-Lite Slave UVM Testbench
+
+Detailed reference for every component in the current UVM TB.
+Covers class hierarchy, internal mechanics, data flow, design decisions,
+and the specific SV/UVM features each piece demonstrates.
+
+---
+
+## Table of Contents
+
+1. [Package Layer Map](#1-package-layer-map)
+2. [Component Hierarchy](#2-component-hierarchy)
+3. [Data Flow](#3-data-flow)
+4. [Interface — `axi4lite_if`](#4-interface--axi4lite_if)
+5. [Configuration — `axi4lite_cfg_pkg`](#5-configuration--axi4lite_cfg_pkg)
+6. [Agent Package — `axi4lite_agent_pkg`](#6-agent-package--axi4lite_agent_pkg)
+   - 6.1 [Sequence Item](#61-sequence-item--axi4lite_seq_item)
+   - 6.2 [Error-Injection Item](#62-error-injection-item--axi4lite_err_seq_item)
+   - 6.3 [Callback Base — `axi4lite_drv_cbs`](#63-callback-base--axi4lite_drv_cbs)
+   - 6.4 [Driver](#64-driver--axi4lite_driver)
+   - 6.5 [Monitor](#65-monitor--axi4lite_monitor)
+   - 6.6 [Agent](#66-agent--axi4lite_agent)
+7. [RAL Package — `axi4lite_ral_pkg`](#7-ral-package--axi4lite_ral_pkg)
+   - 7.1 [Register Classes](#71-register-classes)
+   - 7.2 [Register Block](#72-register-block--axi4lite_reg_block)
+   - 7.3 [Bus Adapter](#73-bus-adapter--axi4lite_reg_adapter)
+8. [Environment Package — `axi4lite_env_pkg`](#8-environment-package--axi4lite_env_pkg)
+   - 8.1 [Error-Injection Callback](#81-error-injection-callback--axi4lite_err_inject_cbs)
+   - 8.2 [Report Catcher](#82-report-catcher--axi4lite_report_catcher)
+   - 8.3 [Virtual Sequencer](#83-virtual-sequencer--axi4lite_vsequencer)
+   - 8.4 [Scoreboard](#84-scoreboard--axi4lite_scoreboard)
+   - 8.5 [Coverage Collector](#85-coverage-collector--axi4lite_coverage)
+   - 8.6 [Environment](#86-environment--axi4lite_env)
+9. [Sequence Library — `axi4lite_seq_lib_pkg`](#9-sequence-library--axi4lite_seq_lib_pkg)
+   - 9.1 [Base Sequence](#91-base-sequence--axi4lite_base_seq)
+   - 9.2 [Write Sequence](#92-write-sequence--axi4lite_write_seq)
+   - 9.3 [Read Sequence](#93-read-sequence--axi4lite_read_seq)
+   - 9.4 [Write-then-Readback Sequence](#94-write-then-readback--axi4lite_wr_rd_seq)
+   - 9.5 [Random Sequence](#95-random-sequence--axi4lite_rand_seq)
+   - 9.6 [Byte-Lane Stress Sequence](#96-byte-lane-stress--axi4lite_strb_seq)
+   - 9.7 [Priority Sequence](#97-priority-sequence--axi4lite_priority_seq)
+   - 9.8 [RAL Sequence](#98-ral-sequence--axi4lite_ral_seq)
+   - 9.9 [Virtual Sequence Base](#99-virtual-sequence-base--axi4lite_vseq_base)
+   - 9.10 [Stress Virtual Sequence](#910-stress-virtual-sequence--axi4lite_stress_vseq)
+10. [Test Package — `axi4lite_test_pkg`](#10-test-package--axi4lite_test_pkg)
+11. [TB Top — `tb_top`](#11-tb-top--tb_top)
+12. [DPI-C Golden Model — `axi4lite_dpi.c`](#12-dpi-c-golden-model--axi4lite_dpic)
+13. [SVA Protocol Checker — `axi4lite_slave_sva`](#13-sva-protocol-checker--axi4lite_slave_sva)
+14. [Key Wiring Walkthrough](#14-key-wiring-walkthrough)
+15. [Plusarg Reference](#15-plusarg-reference)
+16. [SV / UVM Feature Index](#16-sv--uvm-feature-index)
+
+---
+
+## 1. Package Layer Map
+
+Compilation must follow this dependency order (bottom = fewest imports):
+
+```
+axi4lite_test_pkg
+    └── axi4lite_seq_lib_pkg
+            └── axi4lite_env_pkg
+                    ├── axi4lite_ral_pkg
+                    │       └── axi4lite_agent_pkg
+                    │               └── axi4lite_cfg_pkg
+                    └── axi4lite_agent_pkg  (same)
+```
+
+`tb_top` imports every package and is compiled last.
+`axi4lite_if` is a bare interface (no package), compiled before anything that
+references `virtual axi4lite_if.*`.
+
+---
+
+## 2. Component Hierarchy
+
+```
+uvm_test_top  (axi4lite_*_test)
+└── env  (axi4lite_env)
+    ├── agent  (axi4lite_agent)
+    │   ├── drv  (axi4lite_driver)       [active only]
+    │   ├── sqr  (uvm_sequencer)         [active only]
+    │   └── mon  (axi4lite_monitor)
+    ├── sb   (axi4lite_scoreboard)
+    ├── cov  (axi4lite_coverage)
+    ├── vseqr  (axi4lite_vsequencer)
+    ├── predictor  (uvm_reg_predictor)
+    └── regblock  (axi4lite_reg_block)   [uvm_object, not a component]
+```
+
+`regblock` is a `uvm_object`, not a `uvm_component`, so it has no phase
+participation and does not appear in `print_topology()` output. The adapter
+(`axi4lite_reg_adapter`) is also a `uvm_object` and is created locally inside
+`axi4lite_env.build_phase()`.
+
+---
+
+## 3. Data Flow
+
+### Stimulus path (driver → DUT)
+
+```
+test
+ └─ seq.start(env.agent.sqr)
+         │
+         ▼  seq_item_port
+      axi4lite_driver
+         │  vif.driver_cb (clocking block)
+         ▼
+      axi4lite_if ──► axi4lite_slave (DUT)
+```
+
+### Observation path (DUT → scoreboard + coverage + predictor)
+
+```
+axi4lite_slave (DUT)
+         │  vif.monitor_cb (clocking block)
+         ▼
+      axi4lite_monitor
+         │  analysis_port  (fan-out to three destinations)
+         ├──► axi4lite_scoreboard.analysis_export
+         │         (via uvm_tlm_analysis_fifo — decoupled)
+         ├──► axi4lite_coverage.analysis_export
+         │         (uvm_subscriber — direct write call)
+         └──► uvm_reg_predictor.bus_in
+                   (keeps RAL mirror values in sync)
+```
+
+### Response path (driver → sequence)
+
+After completing a bus transaction, the driver calls `seq_item_port.item_done(rsp)`
+with the response item filled in. The sequence can then call `get_response(rsp)` to
+retrieve the bus response (`resp`, `data` for reads) without polling the
+scoreboard or monitor.
+
+### RAL path (test → regblock → adapter → sqr → driver → DUT)
+
+```
+test
+ └─ regblock.reg0.write(status, data, .parent(this))
+         │  (RAL frontdoor access)
+         ▼
+      axi4lite_reg_adapter.reg2bus()   ← converts uvm_reg_bus_op → axi4lite_seq_item
+         │
+         ▼  queued to agent.sqr
+      axi4lite_driver                  ← drives the item on the bus
+         │  bus response
+         ▼
+      axi4lite_reg_adapter.bus2reg()   ← converts response back into uvm_reg_bus_op
+         │
+         ▼
+      RAL mirror updated               ← regblock.reg0.get_mirrored_value() valid
+```
+
+Simultaneously, the monitor observes the same transaction and writes it to
+`uvm_reg_predictor.bus_in`, which calls the adapter's `bus2reg()` again and
+updates the RAL mirror independently. This means the mirror remains accurate
+even for transactions initiated outside the RAL (e.g., direct sequence accesses).
+
+---
+
+## 4. Interface — `axi4lite_if`
+
+**File:** `tb/interfaces/axi4lite_if.sv`  
+**Parameters:** `ADDR_W=32`, `DATA_W=32`
+
+Declares all five AXI4-Lite channels as flat `logic` signals plus two clocking
+blocks and two modports.
+
+### Clocking blocks
+
+| Block | Direction | Skew | Used by |
+|---|---|---|---|
+| `driver_cb` | Outputs before posedge, inputs after | `output #1`, `input #1step` | `axi4lite_driver` via `driver_mp` |
+| `monitor_cb` | All inputs | `input #1step` | `axi4lite_monitor` via `monitor_mp` |
+
+The `#1step` input skew samples signals just before the clock edge (after all
+RTL NBA updates settle), which avoids race conditions between driver output and
+monitor input in zero-time.
+
+### Modports
+
+- `driver_mp` — clocking block + `input aclk, aresetn`; passed to driver as
+  `virtual axi4lite_if.driver_mp`
+- `monitor_mp` — clocking block + `input aclk, aresetn`; passed to monitor as
+  `virtual axi4lite_if.monitor_mp`
+
+**Why modports?** They enforce directional discipline at the type level. A
+driver holding `driver_mp` cannot accidentally read `rdata` outside its
+clocking block, and the compiler enforces this.
+
+---
+
+## 5. Configuration — `axi4lite_cfg_pkg`
+
+**File:** `tb/cfg/axi4lite_cfg_pkg.sv`  
+**Class:** `axi4lite_agent_cfg extends uvm_object`
+
+A single config object replaces multiple individual `config_db` scalar entries.
+The entire object is placed in `config_db` once by the test and retrieved once
+by the agent, which then re-broadcasts it to its children.
+
+### Fields
+
+| Field | Type | Default | Purpose |
+|---|---|---|---|
+| `drv_vif` | `virtual axi4lite_if.driver_mp` | null | Driver virtual interface — set by `tb_top` |
+| `mon_vif` | `virtual axi4lite_if.monitor_mp` | null | Monitor virtual interface — set by `tb_top` |
+| `is_active` | `uvm_active_passive_enum` | `UVM_ACTIVE` | Controls whether driver/sequencer are created |
+| `has_coverage` | `bit` | 1 | Coverage enable flag (not yet wired to conditional instantiation) |
+| `has_callbacks` | `bit` | 1 | Callback enable flag (informational) |
+| `resp_timeout_cycles` | `int unsigned` | 100 | SVA assertion timeout (not currently plumbed to SVA) |
+| `drv_idle_cycles` | `int unsigned` | 2 | Idle cycles injected by driver between transactions (not yet used) |
+
+All fields except the vif handles are registered with `uvm_field_*` macros, so
+they participate in `print()`, `copy()`, and `compare()` automatically.
+
+### `check_cfg(string context_str)`
+
+Called by both driver and monitor during `build_phase`. Checks that vif
+handles are non-null. Issues `uvm_fatal` with the calling component's path in
+the message, which makes the error immediately actionable.
+
+### Config propagation pattern
+
+```
+tb_top
+  uvm_config_db::set(null, "uvm_test_top", "drv_vif", axi_if.driver_mp)
+  uvm_config_db::set(null, "uvm_test_top", "mon_vif", axi_if.monitor_mp)
+  → run_test()
+
+axi4lite_base_test.build_phase()
+  cfg = axi4lite_agent_cfg::type_id::create("cfg")
+  uvm_config_db::get(this, "", "drv_vif", cfg.drv_vif)   // pulls from tb_top
+  uvm_config_db::get(this, "", "mon_vif", cfg.mon_vif)
+  uvm_config_db::set(this, "env.agent", "cfg", cfg)       // pushes whole obj
+
+axi4lite_agent.build_phase()
+  uvm_config_db::get(this, "", "cfg", cfg)                // pulls object
+  uvm_config_db::set(this, "*", "cfg", cfg)               // pushes to drv + mon
+```
+
+---
+
+## 6. Agent Package — `axi4lite_agent_pkg`
+
+**File:** `tb/agents/axi4lite_agent_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_cfg_pkg`
+
+### Packed struct
+
+```systemverilog
+typedef struct packed {
+    logic [1:0] bresp;
+    logic [1:0] rresp;
+} axi4lite_resp_t;
+```
+
+Declared at package scope. Not used inside the agent directly but exported for
+use by other packages (e.g., callbacks, scoreboard). Demonstrates packed struct
+typedef at package scope.
+
+---
+
+### 6.1 Sequence Item — `axi4lite_seq_item`
+
+`extends uvm_sequence_item`
+
+#### Randomizable fields
+
+| Field | Type | Rand | Purpose |
+|---|---|---|---|
+| `access` | `uvm_access_e` | `rand` | `UVM_READ` or `UVM_WRITE` |
+| `addr` | `logic [31:0]` | `rand` | Register offset |
+| `data` | `logic [31:0]` | `rand` | Write data (read data filled in by driver) |
+| `strb` | `logic [3:0]` | `rand` | Byte enables (ignored for reads) |
+| `resp` | `logic [1:0]` | — | Response: `2'b00` = OKAY, `2'b10` = SLVERR; filled by driver |
+| `inject_delay` | `int unsigned` | `rand` | Clock cycles of idle before the transaction starts |
+
+#### Constraints
+
+| Name | Rule | Purpose |
+|---|---|---|
+| `c_addr_aligned` | `addr[1:0] == 2'b00` | AXI4 requires word-aligned addresses |
+| `c_addr_range` | `addr inside {0, 4, 8, 12}` | Limits to the four valid register offsets |
+| `c_strb_write` | Write → `strb != 4'h0` | Prevents zero-strobe writes (no-ops) |
+| `c_strb_read` | Read → `strb == 4'hF` | Reads are always full-word |
+| `c_delay` | `inject_delay inside [0:4]` | Caps random idle cycles |
+| `c_solve_order` | `solve access before addr, strb` | Forces access type to be chosen first so addr/strb constraints can depend on it correctly |
+
+#### Overridden methods
+
+- **`do_copy(rhs)`** — Deep copy implementation: explicitly copies each field
+  after calling `super.do_copy()`. Uses `$cast` to downcast `uvm_object rhs`
+  to `axi4lite_seq_item`, issuing `uvm_fatal` on type mismatch.
+- **`do_compare(rhs, comparer)`** — Field-by-field comparison: compares
+  `access`, `addr`, `data`, `strb` (deliberately excludes `resp` and
+  `inject_delay` since those are not part of stimulus identity).
+- **`convert2string()`** — Returns a formatted single-line string for
+  `uvm_info` messages: `"WRITE addr=0x00000000 data=0xA5A5A5A5 strb=0xF resp=0x0"`.
+
+The `uvm_field_*` macros in `uvm_object_utils_begin/end` provide automatic
+`print()`, `pack()`, `unpack()`, and `record()` for all registered fields.
+
+---
+
+### 6.2 Error-Injection Item — `axi4lite_err_seq_item`
+
+`extends axi4lite_seq_item`
+
+A factory-override subclass. Adds a single constraint `c_addr_oob` that forces
+`addr[31:4] != 0` (out-of-range), which the DUT returns as SLVERR. The base
+class `c_addr_aligned` still applies, so `addr[1:0]` is always `2'b00`.
+
+Used by `axi4lite_override_test`: the factory is instructed to substitute this
+class everywhere `axi4lite_seq_item::type_id::create()` is called, turning the
+entire random test into an error-scenario test without changing any sequence code.
+
+---
+
+### 6.3 Callback Base — `axi4lite_drv_cbs`
+
+`extends uvm_callback`
+
+Defines two virtual tasks with empty default implementations:
+
+```systemverilog
+virtual task pre_drive(axi4lite_seq_item item);  endtask
+virtual task post_drive(axi4lite_seq_item item); endtask
+```
+
+Registration on the driver class is done with the macro immediately after
+`uvm_component_utils`:
+```systemverilog
+`uvm_register_cb(axi4lite_driver, axi4lite_drv_cbs)
+```
+
+This establishes the (component, callback) type pair in the callback registry.
+Concrete callbacks must extend `axi4lite_drv_cbs` and override one or both tasks.
+The `item` argument is passed by value; modifications made in `pre_drive` are
+visible to the driver because `axi4lite_seq_item` is a class (reference type).
+
+---
+
+### 6.4 Driver — `axi4lite_driver`
+
+`extends uvm_driver #(axi4lite_seq_item, axi4lite_seq_item)`
+
+The second template parameter (`RSP = axi4lite_seq_item`) enables the response
+path so `item_done(rsp)` can carry data back to the sequencer.
+
+#### `build_phase`
+
+1. Retrieves `axi4lite_agent_cfg` from `config_db` (fatal if absent).
+2. Calls `cfg.check_cfg(get_full_name())` to validate vif handles.
+3. Assigns `vif = cfg.drv_vif`.
+
+#### `run_phase`
+
+```
+idle_bus()          ← de-asserts all valid signals, asserts bready/rready
+wait for aresetn    ← blocks until reset releases
+
+forever:
+  get_next_item(req)                            ← blocks until sequence sends item
+  uvm_do_callbacks(..., pre_drive(req))         ← calls all registered pre-drive cbs
+  rsp = create copy of req                      ← separate object for response
+  do_write(req, rsp)  or  do_read(req, rsp)     ← drives bus, fills rsp fields
+  uvm_do_callbacks(..., post_drive(rsp))        ← calls all registered post-drive cbs
+  item_done(rsp)                                ← returns response to sequencer
+```
+
+#### `do_write(req, rsp)`
+
+1. If `req.inject_delay > 0`, idles that many driver clocking-block cycles.
+2. Drives `awaddr`, `awprot`, `awvalid`, `wdata`, `wstrb`, `wvalid`
+   simultaneously (AXI4-Lite permits simultaneous AW+W).
+3. Advances one clocking-block cycle.
+4. Polls `awready`; de-asserts `awvalid` on handshake.
+5. Polls `wready`; de-asserts `wvalid` on handshake.
+6. Polls `bvalid`; captures `bresp` into `rsp.resp`.
+7. Advances one more cycle (B response consumed).
+
+`bready` is held permanently asserted (the driver does not model back-pressure on
+the B channel — see PLAN.md §2.5 for the planned enhancement).
+
+#### `do_read(req, rsp)`
+
+1. If `req.inject_delay > 0`, idles that many cycles.
+2. Drives `araddr`, `arprot`, `arvalid`.
+3. Advances one cycle.
+4. Polls `arready`; de-asserts `arvalid`.
+5. Polls `rvalid`; captures `rdata` into `rsp.data`, `rresp` into `rsp.resp`.
+6. Advances one more cycle.
+
+`rready` is held permanently asserted.
+
+#### `idle_bus()`
+
+De-asserts all valid signals, zeroes address/data/strb, asserts `bready` and
+`rready`. Called once at startup and implicitly between transactions (the
+driver uses clocking-block NBA assignments so the signals go idle after the
+last `@(vif.driver_cb)` in `do_write`/`do_read`).
+
+---
+
+### 6.5 Monitor — `axi4lite_monitor`
+
+`extends uvm_monitor`
+
+#### `build_phase`
+
+Creates `ap` (analysis port), retrieves `cfg`, validates, assigns `vif = cfg.mon_vif`.
+
+#### `run_phase`
+
+Spawns two concurrent threads with `fork-join` (both run forever):
+
+```
+fork
+    monitor_writes()   ← tracks AW → W → B
+    monitor_reads()    ← tracks AR → R
+join
+```
+
+Using `fork-join` (not `fork-join_none`) means `run_phase` itself never
+returns, which is correct: `run_phase` must remain alive for the full
+simulation run. The `join` is non-returning because both forked tasks run
+`forever`.
+
+#### `monitor_writes()`
+
+1. `@(vif.monitor_cb iff (awvalid && awready))` — edge-triggered wait for the
+   AW handshake (both sides asserted simultaneously on the monitor sampling edge).
+2. Creates a new `axi4lite_seq_item`, sets `access = UVM_WRITE`, captures `awaddr`.
+3. `@(vif.monitor_cb iff (wvalid && wready))` — waits for W handshake.
+4. Captures `wdata`, `wstrb`.
+5. `@(vif.monitor_cb iff (bvalid && bready))` — waits for B handshake.
+6. Captures `bresp`, calls `ap.write(item)`.
+
+**Design note:** The monitor collects one complete logical write transaction
+(AW + W + B) and emits a single item. This matches what the scoreboard expects:
+it sees writes as atomic operations, not three separate channel events.
+
+**Limitation:** If AW and W arrive in different cycles (WS_AW or WS_W paths in
+the DUT FSM), the monitor handles them correctly because it waits for each
+handshake independently. However, the monitor assumes the DUT processes one write
+at a time (no outstanding writes), which is correct for this DUT.
+
+#### `monitor_reads()`
+
+1. Waits for AR handshake; captures `araddr`.
+2. Waits for R handshake; captures `rdata`, `rresp`.
+3. Calls `ap.write(item)`.
+
+---
+
+### 6.6 Agent — `axi4lite_agent`
+
+`extends uvm_agent`
+
+#### `build_phase`
+
+1. Creates `ap` (analysis port, used as a fan-out from monitor's ap).
+2. Attempts `config_db::get` for `axi4lite_agent_cfg`. If not found (unusual),
+   creates a default config and logs at `UVM_MEDIUM` (not fatal — allows the
+   agent to be instantiated in passive mode without explicit config).
+3. Re-publishes the config to all children: `config_db::set(this, "*", "cfg", cfg)`.
+   The `"*"` wildcard means both `drv` and `mon` will find it when they call `::get`.
+4. Always creates `mon`.
+5. Only creates `drv` and `sqr` if `cfg.is_active == UVM_ACTIVE`.
+
+#### `connect_phase`
+
+- `mon.ap` → `ap` (agent's own analysis port, re-exported).
+- `drv.seq_item_port` → `sqr.seq_item_export` (TLM connection for stimulus).
+
+The agent's `ap` is what the environment connects to the scoreboard, coverage
+collector, and RAL predictor. The monitor never connects directly to the
+environment — the agent provides the fan-out point.
+
+---
+
+## 7. RAL Package — `axi4lite_ral_pkg`
+
+**File:** `tb/ral/axi4lite_ral_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_agent_pkg`
+
+Implements the UVM Register Abstraction Layer (RAL) for the four DUT registers.
+
+---
+
+### 7.1 Register Classes
+
+All four register classes follow the same pattern: extend `uvm_reg`, override
+`build()` to configure a single `uvm_reg_field` named `data_f`.
+
+The `uvm_reg_field.configure()` signature:
+```
+configure(parent_reg, size, lsb_pos, access_type, volatile, reset,
+          has_reset, is_rand, individually_accessible)
+```
+
+| Register | Class | Access type | Reset value | `rand` field? |
+|---|---|---|---|---|
+| REG0 (0x00) | `axi4lite_reg0` | `"RW"` | `32'h0` | Yes |
+| REG1 (0x04) | `axi4lite_reg1` | `"RW"` | `32'h0` | Yes |
+| REG2 (0x08) | `axi4lite_reg2` | `"RO"` | `32'hDEAD_BEEF` | No |
+| REG3 (0x0C) | `axi4lite_reg3` | `"W1C"` | `32'hFFFF_FFFF` | Yes |
+
+All four register classes pass `UVM_NO_COVERAGE` to `super.new()` because
+per-register coverage is not yet implemented (see PLAN.md §2.6.3).
+
+**REG3 limitation:** The UVM RAL standard access type `"W1C"` models
+write-1-clears correctly but does not model the DUT's clear-on-read (RC)
+behavior. When the RAL reads REG3, the RAL mirror is not automatically cleared.
+The scoreboard's shadow model handles the clear-on-read side effect correctly
+independently of the RAL.
+
+---
+
+### 7.2 Register Block — `axi4lite_reg_block`
+
+`extends uvm_reg_block`
+
+#### `build()`
+
+1. Creates each register via factory (`type_id::create`).
+2. Calls `reg.configure(this, null, "reg_name")` — `null` parent register file
+   means the register is directly under the block.
+3. Calls `reg.build()` to construct fields.
+4. Creates `axi4lite_map` with:
+   - Base address: `32'h0`
+   - Byte-address increment: 4 (32-bit bus width → 4 bytes per register)
+   - Endianness: `UVM_LITTLE_ENDIAN`
+5. Adds all four registers to the map at offsets 0x00–0x0C.
+6. Calls `lock_model()` to prevent further structural modifications.
+
+`reg2` (`axi4lite_reg2`) is declared as a plain `axi4lite_reg2` (not `rand`)
+because a read-only register cannot be randomized meaningfully.
+
+---
+
+### 7.3 Bus Adapter — `axi4lite_reg_adapter`
+
+`extends uvm_reg_adapter`
+
+Constructor sets:
+- `supports_byte_enable = 1` — signals to the RAL that byte enables are
+  meaningful; the RAL will pass `rw.byte_en` to `reg2bus()`.
+- `provides_responses = 1` — signals that the driver will call `item_done(rsp)`
+  with a filled-in response item, enabling the RAL to wait for the response.
+
+#### `reg2bus(rw)`
+
+Converts a `uvm_reg_bus_op` struct (RAL internal representation) to an
+`axi4lite_seq_item` (the bus-specific transaction type):
+
+```
+rw.kind == UVM_READ  → item.access = UVM_READ,  item.strb = 4'hF
+rw.kind == UVM_WRITE → item.access = UVM_WRITE, item.strb = rw.byte_en[3:0]
+item.addr = rw.addr
+item.data = rw.data
+```
+
+The item is created via the factory (`axi4lite_seq_item::type_id::create`), so
+a factory type override (e.g., `axi4lite_err_seq_item`) applies to RAL-driven
+accesses too.
+
+#### `bus2reg(bus_item, rw)`
+
+Converts the completed bus item back to `uvm_reg_bus_op`. Requires a `$cast`
+from `uvm_sequence_item` to `axi4lite_seq_item` — issues `uvm_fatal` on type
+mismatch, which would indicate a bug in the adapter's pairing logic.
+
+```
+item.resp == 2'b00 → rw.status = UVM_IS_OK
+item.resp != 2'b00 → rw.status = UVM_NOT_OK
+```
+
+---
+
+## 8. Environment Package — `axi4lite_env_pkg`
+
+**File:** `tb/env/axi4lite_env_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_cfg_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`
+
+---
+
+### 8.1 Error-Injection Callback — `axi4lite_err_inject_cbs`
+
+`extends axi4lite_drv_cbs`
+
+A concrete callback used by `axi4lite_callback_test` to inject random inter-channel
+idle cycles into driver transactions.
+
+#### Fields
+
+| Field | Purpose |
+|---|---|
+| `inject_pct` (20) | Probability (0–99) that any given transaction receives a delay injection |
+| `throttle` | `semaphore(1)` — ensures only one callback fires at a time if multiple callbacks are registered |
+
+#### `pre_drive(item)`
+
+1. Calls `$urandom_range(99)` and compares against `inject_pct`.
+2. If hit: acquires `throttle`, calls `item.inject_delay.rand_mode(0)` to
+   **disable** the `inject_delay` constraint so the forced value is not
+   overridden if the item is later re-randomized. Assigns a random delay in
+   `[1, 8]` cycles, then releases `throttle`.
+
+The `rand_mode(0)` call demonstrates an important SV pattern: temporarily
+removing a constraint from an object you don't own, so your forced value survives.
+Without it, if the sequencer called `randomize()` on the item again, the
+constraint would restore `inject_delay` to `[0:4]`.
+
+---
+
+### 8.2 Report Catcher — `axi4lite_report_catcher`
+
+`extends uvm_report_catcher`
+
+Installed globally by `axi4lite_base_test` via `uvm_report_cb::add(null, catcher)`.
+The `null` context means it catches messages from **all** components.
+
+#### `catch()` logic
+
+1. On `UVM_ERROR`:
+   - Increments `error_count`.
+   - If the message text is identical to `last_message` (duplicate), downgrades
+     severity to `UVM_INFO` with `UVM_HIGH` verbosity — the message is still
+     logged but no longer counted as an error by the default report server.
+   - Updates `last_message`.
+   - If `error_count > max_errors`: issues `uvm_fatal` to abort simulation.
+2. Returns `THROW` in all cases — the message continues through the normal
+   report server pipeline.
+
+This gives tests control over how many errors are tolerable and prevents log
+files from being overwhelmed by repeated identical failures (common when a
+register is mis-wired and every read fails).
+
+---
+
+### 8.3 Virtual Sequencer — `axi4lite_vsequencer`
+
+`extends uvm_sequencer`
+
+Has a single handle: `uvm_sequencer #(axi4lite_seq_item) axi_sqr`. This is
+**not** an agent-level sequencer — it is a plain UVM component with a pointer
+to the real sequencer. It is set in `axi4lite_env.connect_phase()`:
+```
+vseqr.axi_sqr = agent.sqr;
+```
+
+Virtual sequences use the `p_sequencer` mechanism (declared with
+`\`uvm_declare_p_sequencer(axi4lite_vsequencer)`) to reach `axi_sqr`:
+```
+p_sequencer.axi_sqr  ← the real sequencer
+```
+
+The virtual sequencer has no `seq_item_port` itself; it is only a coordination
+hub. Subsequences call `seq.start(p_sequencer.axi_sqr, this)`.
+
+---
+
+### 8.4 Scoreboard — `axi4lite_scoreboard`
+
+`extends uvm_scoreboard`
+
+#### TLM analysis FIFO pattern
+
+Rather than implementing `write()` directly (which would execute synchronously
+in the monitor's thread context), the scoreboard uses a `uvm_tlm_analysis_fifo`:
+
+```systemverilog
+uvm_tlm_analysis_fifo #(axi4lite_seq_item) analysis_fifo;
+uvm_analysis_export    #(axi4lite_seq_item) analysis_export;
+```
+
+- `analysis_export` is the scoreboard's visible input port — what the env's
+  `connect_phase` connects the monitor's analysis port to.
+- `analysis_fifo.analysis_export` is the actual FIFO input; the scoreboard
+  aliases: `analysis_export = analysis_fifo.analysis_export`.
+- `run_phase()` drains the FIFO with `analysis_fifo.get(item)` (blocking).
+
+**Why a FIFO?** The FIFO decouples the monitor's write from the scoreboard's
+check. The monitor runs in its own thread and calls `ap.write()` synchronously.
+With a direct `uvm_analysis_imp`, the scoreboard's `write()` would execute in
+the monitor's thread, which can cause re-entrancy issues and makes the
+scoreboard harder to write (cannot call tasks from `write()`, only functions).
+The FIFO buffers the item and lets the scoreboard drain at its own pace.
+
+#### Dual checking: shadow model + DPI
+
+The scoreboard maintains two independent predictions:
+
+**Shadow model** (SV logic inside the scoreboard):
+- `shadow[4]` — array of `logic [31:0]`, initialized by `shadow_reset()`.
+- `apply_shadow_write()` — applies byte-strobe-masked writes, respects RO and
+  W1C semantics.
+- `check_read()` — looks up expected value from shadow, applies clear-on-read
+  for REG3 (`shadow[3] = '0` after reading).
+
+**DPI golden model** (C code in `dpi/axi4lite_dpi.c`):
+- After checking a write locally, calls `dpi_reg_write(addr, data, strb)` to
+  advance the C model.
+- For reads: if the shadow check passes, cross-checks with `dpi_check_read(addr, actual)`.
+  A DPI mismatch indicates a bug in the shadow model itself (the two models
+  are intentionally redundant for this purpose).
+
+#### Transaction log
+
+```systemverilog
+string txn_log[string];
+```
+
+An associative array keyed by `$sformatf("wr_%0t", $time)`. Every passing
+write is logged here. In `report_phase`, the log is iterated with `foreach`
+and printed at `UVM_DEBUG` verbosity. Demonstrates associative array iteration
+in SV.
+
+---
+
+### 8.5 Coverage Collector — `axi4lite_coverage`
+
+`extends uvm_subscriber #(axi4lite_seq_item)`
+
+`uvm_subscriber` is a convenience class that pre-wires `analysis_export` and
+defines a pure virtual `write()` method. The class itself has an analysis
+export that the env connects to.
+
+#### Covergroup `axi4lite_cg`
+
+Declared with the `with function sample(...)` form, which allows the covergroup
+to be sampled explicitly with specific values rather than automatically
+sampling class fields. This is the preferred style when the values to cover
+come from a method argument rather than class state.
+
+```
+option.per_instance = 1    ← separate coverage db entry per class instance
+option.goal         = 90   ← 90% coverage goal
+```
+
+**Coverpoints:**
+
+| Name | Covers |
+|---|---|
+| `cp_access` | Write vs. read (2 bins) |
+| `cp_addr` | All 4 register offsets as individual named bins |
+| `cp_strb` | Full-word (0xF), each individual byte lane (0x1/2/4/8), and all other multi-byte combos (1 `mixed` bin) |
+| `cp_resp` | OKAY (`2'b00`) vs. SLVERR (`2'b10`) |
+| `cp_delay` | Zero delay, low (1–2), high (3+) |
+
+**Crosses:**
+
+| Name | What it crosses | Notes |
+|---|---|---|
+| `cx_access_addr` | `cp_access × cp_addr` | 8 bins: every register seen by both read and write |
+| `cx_wr_strb` | `cp_access × cp_strb` | `ignore_bins rd_strb = binsof(cp_access.rd)` — suppresses all read bins from the strb cross since byte enables are irrelevant for reads |
+
+`get_inst_coverage()` is called in `extract_phase` to report the final
+functional coverage percentage. `extract_phase` is the correct phase for
+collecting final metrics — it runs after all `run_phase` activity has finished.
+
+---
+
+### 8.6 Environment — `axi4lite_env`
+
+`extends uvm_env`
+
+#### `build_phase`
+
+Creates all components and wires the RAL:
+
+```systemverilog
+adapter   = axi4lite_reg_adapter::type_id::create("adapter");
+predictor = uvm_reg_predictor #(axi4lite_seq_item)::type_id::create("predictor", this);
+predictor.map     = regblock.axi4lite_map;
+predictor.adapter = adapter;
+regblock.axi4lite_map.set_sequencer(agent.sqr, adapter);
+```
+
+`set_sequencer(agent.sqr, adapter)` tells the RAL map which sequencer to use
+when the test calls `regblock.reg0.write(...)`. The adapter is used by both
+`set_sequencer` (for frontdoor drives) and `predictor` (for mirror updates
+from observed traffic).
+
+Note: `adapter` is created as a local variable in `build_phase` — it escapes
+via the assignments to `predictor.adapter` and `regblock.axi4lite_map`. This
+is safe because `uvm_reg_adapter` extends `uvm_object` (garbage-collected by
+reference counting once the references in predictor/map are established).
+
+#### `connect_phase`
+
+```
+agent.ap → sb.analysis_export    (TLM analysis FIFO input)
+agent.ap → cov.analysis_export   (subscriber write)
+agent.ap → predictor.bus_in      (RAL predictor input)
+vseqr.axi_sqr = agent.sqr        (virtual sequencer pointer)
+```
+
+Analysis ports support multiple connections (fan-out). All three connections
+from `agent.ap` are active simultaneously.
+
+#### `start_of_simulation_phase`
+
+Calls `uvm_top.print_topology()` at `UVM_MEDIUM` verbosity. This prints the
+full component tree to the log, which is useful for verifying that the
+expected hierarchy was built.
+
+---
+
+## 9. Sequence Library — `axi4lite_seq_lib_pkg`
+
+**File:** `tb/sequences/axi4lite_seq_lib_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`, `axi4lite_env_pkg`
+
+---
+
+### 9.1 Base Sequence — `axi4lite_base_seq`
+
+`extends uvm_sequence #(axi4lite_seq_item)`
+
+Provides two helper tasks used by all derived sequences:
+
+#### `write_reg(addr, data, strb=4'hF)`
+
+```systemverilog
+`uvm_create(item)   // allocates via factory, sets m_sequencer context
+item.access = UVM_WRITE; item.addr = addr; item.data = data; item.strb = strb;
+`uvm_send(item)     // calls start_item + randomize(with constraints) + finish_item
+```
+
+Uses `uvm_create` + field assignment + `uvm_send` rather than `uvm_do_with`.
+This pattern gives full control over field values without constraint overhead.
+
+#### `read_reg(addr, output data)`
+
+Same pattern but sets `access = UVM_READ`, then calls `get_response(item)` to
+retrieve the driver's response. The returned `item.data` is the read value.
+
+The `get_response()` call works because the driver calls `item_done(rsp)` with
+a filled-in response. The sequencer buffers this response and delivers it on
+the `get_response()` call.
+
+---
+
+### 9.2 Write Sequence — `axi4lite_write_seq`
+
+Randomizable fields: `addr`, `data`, `strb`.  
+Constraints: `addr inside {0,4,8,12}`, `strb != 4'h0`,
+`solve strb before data` (so that data randomization can compose cleanly with
+strb if a derived class adds data-depends-on-strb constraints).
+
+Uses `uvm_do_with` to drive one item with inline constraints forcing the item's
+fields to match the sequence's own randomized fields:
+```systemverilog
+`uvm_do_with(req, {
+    access == UVM_WRITE;
+    req.addr == local::addr;   // local:: scopes to the sequence's rand field
+    req.data == local::data;
+    req.strb == local::strb;
+})
+```
+
+The `local::` qualifier is required to disambiguate from the item's own fields
+of the same name inside the inline constraint block.
+
+---
+
+### 9.3 Read Sequence — `axi4lite_read_seq`
+
+Randomizable: `addr`. Non-rand output: `rdata`.
+
+Uses `uvm_do_with` to constrain `access == UVM_READ` and `addr`. After
+`uvm_do_with` returns (after `finish_item`), calls `get_response(rsp)` to
+get the read data back from the driver:
+
+```systemverilog
+`uvm_do_with(req, { access == UVM_READ; req.addr == local::addr; })
+get_response(rsp);
+rdata = rsp.data;
+```
+
+The response is logged at `UVM_HIGH` (visible with `+UVM_VERBOSITY=UVM_HIGH`).
+
+---
+
+### 9.4 Write-then-Readback — `axi4lite_wr_rd_seq`
+
+Iterates over REG0 and REG1 (indices 0 and 1). For each:
+1. Generates a random 32-bit value with `$urandom()`.
+2. Calls `write_reg(addr, val, 4'hF)` (base class helper).
+3. Calls `read_reg(addr, rval)`.
+4. Logs MATCH or MISMATCH at `UVM_MEDIUM`.
+
+The sequence itself does not assert — it relies on the scoreboard for pass/fail.
+The informational log is for human inspection of the waveform alongside the log.
+
+---
+
+### 9.5 Random Sequence — `axi4lite_rand_seq`
+
+`num_txns` (default 20) fully random transactions. Uses `randcase` for 2:1
+write/read weighting:
+
+```systemverilog
+randcase
+    2: `uvm_do_with(item, { access == UVM_WRITE; })
+    1: `uvm_do_with(item, { access == UVM_READ;  })
+endcase
+```
+
+`randcase` is a SV construct that selects a branch with probability proportional
+to the integer weight. Unlike `case` + `$urandom_range`, `randcase` participates
+in the SV constraint solver and is seeded by the simulation seed (`-svseed`).
+
+---
+
+### 9.6 Byte-Lane Stress — `axi4lite_strb_seq`
+
+Demonstrates SV queue syntax:
+
+```systemverilog
+logic [3:0] strb_vals[$] = '{4'h1, 4'h2, 4'h4, 4'h8, 4'h3, 4'h5, 4'hA, 4'hF};
+```
+
+Iterates the queue with `foreach`, writing REG0 with each strobe pattern and a
+random data value. Finishes with a single read of REG0 to verify the cumulative
+effect. The scoreboard handles the per-byte-lane prediction accurately because
+`apply_shadow_write` respects the strobe mask.
+
+---
+
+### 9.7 Priority Sequence — `axi4lite_priority_seq`
+
+Demonstrates `m_sequencer.lock(this)` / `m_sequencer.unlock(this)`:
+
+- `lock()` grants exclusive arbitration — after calling lock, the calling
+  sequence is guaranteed to be the only one able to drive items on the
+  sequencer until it calls `unlock()`.
+- Two directed writes to REG0 and REG1 execute with no interleaving possible.
+
+Used by `axi4lite_priority_test`, which starts background random traffic in a
+`fork-join_none` thread and then starts this sequence. Without the lock, the
+two sequences would interleave. With the lock, the priority sequence runs
+atomically to completion before the background traffic resumes.
+
+---
+
+### 9.8 RAL Sequence — `axi4lite_ral_seq`
+
+`extends uvm_sequence` (not parameterized — RAL sequences start on any sequencer).
+
+Requires `regblock` (an `axi4lite_reg_block` handle) to be set by the test
+before calling `start()`. Issues `uvm_fatal` if null.
+
+Operations performed:
+1. `regblock.reg0.write(status, 32'hFACE_F00D, .parent(this))` — RAL frontdoor write.
+2. `regblock.reg0.read(status, rdata, .parent(this))` — RAL frontdoor read; then logs
+   both `get_mirrored_value()` (RAL's prediction) and the actual read-back value.
+3. `regblock.reg2.read(...)` — reads the RO register (always 0xDEAD_BEEF).
+4. W1C exercise on REG3: write `0x0000_FFFF` (clear lower 16 bits), then read back.
+
+The `.parent(this)` argument links this sequence as the parent of the RAL
+internal sequence, which is required for proper objection and phase management.
+
+---
+
+### 9.9 Virtual Sequence Base — `axi4lite_vseq_base`
+
+`extends uvm_sequence`  
+`\`uvm_declare_p_sequencer(axi4lite_vsequencer)`
+
+The `uvm_declare_p_sequencer` macro declares a typed `p_sequencer` handle and
+adds a cast from the untyped `m_sequencer` in the `body()` prologue. If the
+virtual sequence is started on a sequencer that is NOT an `axi4lite_vsequencer`,
+the cast fails with `uvm_fatal` at runtime.
+
+#### `start_on_axi(seq)`
+
+```systemverilog
+task start_on_axi(uvm_sequence #(axi4lite_seq_item) seq);
+    seq.start(p_sequencer.axi_sqr, this);
+endtask
+```
+
+Starts a typed subsequence on the real AXI4-Lite sequencer, using `this` as
+the parent sequence. The parent link is important for objection propagation:
+the virtual sequence holds the objection, and the subsequence runs under it.
+
+---
+
+### 9.10 Stress Virtual Sequence — `axi4lite_stress_vseq`
+
+`extends axi4lite_vseq_base`
+
+`rounds` (default 3) iterations, each iteration running two subsequences with
+`fork-join_any` + `disable fork`.
+
+#### `uvm_event` usage
+
+```systemverilog
+uvm_event start_ev = uvm_event_pool::get_global("stress_start");
+start_ev.trigger();  // fires at the start of each round
+```
+
+`uvm_event_pool::get_global("name")` returns (or creates) a named event in a
+simulation-wide pool. Any other component holding the same name can listen with
+`start_ev.wait_trigger()`. In this TB the event is triggered but not consumed
+(no listener registered) — it demonstrates the API for documentation purposes.
+`axi4lite_stress_test` retrieves `"stress_done"` from the pool and triggers it
+after the vseq finishes.
+
+#### `uvm_barrier` usage
+
+```systemverilog
+uvm_barrier sync_bar = new("sync_bar", rounds);
+```
+
+A barrier with a threshold of `rounds`. Both threads call `sync_bar.wait_for()`
+after completing their subsequence. When the threshold number of threads have
+called `wait_for()`, all are simultaneously released.
+
+**Current interaction with `fork-join_any`:** The `fork-join_any` causes the
+`body()` to continue after the **first** of the two forked threads completes.
+`disable fork` then cancels the second thread. The `sync_bar.wait_for()` inside
+each thread will only be reached if the thread completes its sequence first. In
+practice one thread will finish first, trigger `join_any`, and the second will
+be killed — the barrier threshold may never be reached in this round. The
+barrier correctly demonstrates the API; its interaction with `disable fork` is
+a known simplification.
+
+---
+
+## 10. Test Package — `axi4lite_test_pkg`
+
+**File:** `tb/tests/axi4lite_test_pkg.sv`
+
+### `axi4lite_base_test`
+
+All tests extend this class. Key responsibilities:
+
+#### `build_phase`
+
+1. Reads `+MAX_ERRORS=N` plusarg; updates `max_errors` (default 5).
+2. Creates `axi4lite_agent_cfg`, retrieves both vif handles from `config_db`
+   (`"drv_vif"` and `"mon_vif"` placed by `tb_top`), then places the complete
+   cfg object at `"env.agent"`.
+3. Creates `axi4lite_report_catcher`, sets `max_errors` on it, installs it
+   globally with `uvm_report_cb::add(null, catcher)`.
+4. Creates `env`.
+
+#### `end_of_elaboration_phase`
+
+```systemverilog
+uvm_factory::get().print(1);
+```
+
+Prints the factory state (registered types and any active overrides) to the
+log. The argument `1` means "print all registered types". This runs after all
+components are built but before the first simulation cycle — useful to confirm
+that factory overrides (e.g., in `axi4lite_override_test`) were applied.
+
+#### `start_of_simulation_phase`
+
+Logs the test name at `UVM_NONE` so it always appears in the log regardless of
+verbosity setting.
+
+#### Helper tasks
+
+- `run_seq(seq)` — `seq.start(env.agent.sqr)` with no parent (test is the
+  implicit parent via objection).
+- `run_vseq(vseq)` — `vseq.start(env.vseqr)` — starts a virtual sequence on
+  the virtual sequencer.
+
+#### `report_phase`
+
+Reports the number of errors caught by `axi4lite_report_catcher`.
+
+---
+
+### Test inventory
+
+| Test class | Sequences used | Key behaviors |
+|---|---|---|
+| `axi4lite_smoke_test` | `write_seq`, `read_seq` | One write (0xA5A5A5A5 to REG0), one readback; simplest possible pass/fail |
+| `axi4lite_rand_test` | `rand_seq(50)` | 50 random transactions, `randcase` 2:1 write:read; scoreboard validates all |
+| `axi4lite_ro_test` | `write_seq(REG2)`, `read_seq(REG2)` | Write to RO register; scoreboard expects 0xDEAD_BEEF unchanged |
+| `axi4lite_w1c_test` | `write_seq(REG3)`, `read_seq(REG3)` × 2 | Clears lower half, reads back upper half; second read expects 0x0 (clear-on-read) |
+| `axi4lite_strb_test` | `strb_seq` | 8 byte-lane combinations to REG0; final read checks cumulative result |
+| `axi4lite_ral_test` | `hw_reset_seq`, `bit_bash_seq`, `ral_seq` | Built-in reset check + bit-walking; custom RAL W1C exercise |
+| `axi4lite_stress_test` | `stress_vseq(5 rounds)` | Virtual sequence with concurrent `rand_seq` + `strb_seq` via `fork-join_any`; triggers `"stress_done"` event |
+| `axi4lite_override_test` | `rand_seq(10)` | Factory type override applied in `build_phase`; all items get `err_seq_item` → SLVERR addresses |
+| `axi4lite_callback_test` | `rand_seq(30)` | `err_inject_cbs` registered with 30% injection rate; driver delays are randomly added |
+| `axi4lite_priority_test` | `priority_seq`, `rand_seq(20)` | Background traffic in `fork-join_none`; priority sequence acquires lock; `wait fork` ensures completion |
+
+#### `axi4lite_ral_test` — built-in sequence detail
+
+- **`uvm_reg_hw_reset_seq`** — Iterates all registers in the model; reads each via
+  frontdoor and compares to the `reset` value configured in the field's
+  `configure()` call. Fails if any register does not match its reset value.
+- **`uvm_reg_bit_bash_seq`** — For each RW register: writes a walking-ones pattern
+  (0x1, 0x2, 0x4, ...), reads back, verifies each bit. Skips RO and W1C
+  registers automatically.
+
+#### `axi4lite_override_test` — factory override detail
+
+```systemverilog
+function void build_phase(uvm_phase phase);
+    axi4lite_seq_item::type_id::set_type_override(
+        axi4lite_err_seq_item::get_type());
+    super.build_phase(phase);   // ← env built AFTER override is registered
+endfunction
+```
+
+The override is registered before `super.build_phase()` (which builds the env
+and all child components). Every subsequent call to
+`axi4lite_seq_item::type_id::create(...)` — in the driver, in the adapter, in
+all sequences — will silently return an `axi4lite_err_seq_item` instead.
+
+#### `axi4lite_callback_test` — callback registration detail
+
+```systemverilog
+function void start_of_simulation_phase(uvm_phase phase);
+    axi4lite_err_inject_cbs cb = axi4lite_err_inject_cbs::type_id::create("err_cb");
+    cb.inject_pct = 30;
+    uvm_callbacks #(axi4lite_driver, axi4lite_drv_cbs)::add(env.agent.drv, cb);
+endfunction
+```
+
+Registration happens in `start_of_simulation_phase` (after `build_phase` and
+`connect_phase` have completed, so `env.agent.drv` is guaranteed to exist).
+The typed `uvm_callbacks #(T, CB)::add(component, cb)` call adds `cb` to the
+callback list for the specific driver instance `env.agent.drv`.
+
+---
+
+## 11. TB Top — `tb_top`
+
+**File:** `tb/top/tb_top.sv`
+
+`tb_top` is a plain SV module (not a UVM component). Its responsibilities:
+
+### DPI-C imports (module scope)
+
+```systemverilog
+import "DPI-C" function void         dpi_reg_reset();
+import "DPI-C" function void         dpi_reg_write(int unsigned, int unsigned, int unsigned);
+import "DPI-C" function int unsigned dpi_reg_read(int unsigned);
+import "DPI-C" function int unsigned dpi_check_read(int unsigned, int unsigned);
+```
+
+Declared at module scope (outside the module body), making them available in
+all initial/always blocks in `tb_top`. These are imported by the scoreboard
+package as well (via its own import declarations inside the package).
+
+### Clock generation
+
+```systemverilog
+logic aclk = 0;
+always #5 aclk = ~aclk;   // 10 ns period → 100 MHz
+```
+
+### Reset generation
+
+```systemverilog
+initial begin
+    int rst_cycles = 5;
+    if ($value$plusargs("RST_CYCLES=%d", rst_cycles)) ...
+    aresetn = 0;
+    repeat (rst_cycles) @(posedge aclk);
+    @(negedge aclk);    // de-assert on negedge to avoid metastability with edge-triggered logic
+    aresetn = 1;
+    dpi_reg_reset();    // synchronize the C shadow model with the hardware reset
+end
+```
+
+The `@(negedge aclk)` before de-asserting `aresetn` ensures the reset release
+is not coincident with a rising clock edge, which prevents the DUT from seeing
+an ambiguous reset/non-reset state on the same edge.
+
+### SVA bind
+
+```systemverilog
+bind axi4lite_slave axi4lite_slave_sva #(
+    .ADDR_W(ADDR_W), .DATA_W(DATA_W)
+) u_sva (.*);
+```
+
+The `bind` statement instantiates `axi4lite_slave_sva` inside every instance
+of `axi4lite_slave`. The `.*` auto-connects ports by name — it connects the
+SVA module's ports to the DUT's internal signals. Since the DUT parameters
+`ADDR_W` and `DATA_W` are visible inside the bind scope, they are passed
+directly.
+
+### `config_db` wiring
+
+Two separate `config_db::set` calls publish the driver and monitor modports
+using the path `"uvm_test_top"` as the context — this means the test object
+(`uvm_test_top`) can retrieve them:
+
+```systemverilog
+uvm_config_db #(virtual axi4lite_if.driver_mp)::set(null, "uvm_test_top", "drv_vif", ...);
+uvm_config_db #(virtual axi4lite_if.monitor_mp)::set(null, "uvm_test_top", "mon_vif", ...);
+```
+
+The test retrieves them and stores them in the cfg object, which is then placed
+in config_db for the agent to find.
+
+### Waveform dump
+
+`ifdef XCELIUM` branches to `$shm_open` / `$shm_probe("AS")` (Xcelium
+SHMAX/SimVision native format). All other simulators fall through to
+`$dumpfile` / `$dumpvars` (standard VCD). Triggered only when
+`+WAVES` plusarg is present.
+
+### Simulation timeout
+
+```systemverilog
+initial begin
+    int timeout_ns = 1_000_000;
+    if ($value$plusargs("TIMEOUT_NS=%d", timeout_ns)) ...
+    #(timeout_ns);
+    `uvm_fatal("TIMEOUT", ...)
+end
+```
+
+A separate initial block that issues `uvm_fatal` if the simulation is still
+running after `TIMEOUT_NS` nanoseconds (default 1 ms). This prevents hung
+simulations from consuming resources indefinitely.
+
+---
+
+## 12. DPI-C Golden Model — `axi4lite_dpi.c`
+
+**File:** `dpi/axi4lite_dpi.c`
+
+A stateful C model that tracks the expected register state independently of
+the SV scoreboard's shadow model. Provides a second opinion on read values.
+
+### State
+
+```c
+static uint32_t shadow[4] = {0, 0, 0xDEADBEEFu, 0xFFFFFFFFu};
+```
+
+File-static array — one copy per simulation (not per-instance).
+
+### Functions
+
+| Function | Signature | Behavior |
+|---|---|---|
+| `dpi_reg_reset` | `void ()` | Restores all four shadow values to reset state |
+| `dpi_reg_write` | `void (unsigned reg_idx, unsigned data, unsigned strb)` | Applies byte-masked write; REG2 is ignored (RO); REG3 applies W1C logic |
+| `dpi_reg_read` | `unsigned (unsigned reg_idx)` | Returns expected value; clears REG3 to 0 on read (RC side-effect) |
+| `dpi_reg_peek` | `unsigned (unsigned reg_idx)` | Non-destructive read — does NOT apply clear-on-read. Not currently called from SV but available |
+| `dpi_check_read` | `int (unsigned reg_idx, unsigned actual)` | Calls `dpi_reg_read` internally; prints a mismatch message to stdout and returns 0 on failure, 1 on match |
+
+`dpi_reg_write` computes a byte mask from `strb`:
+```c
+for (i=0; i<4; i++) if (strb & (1u<<i)) mask |= (0xFF << (i*8));
+```
+
+This mirrors the DUT's byte-enable logic exactly.
+
+The scoreboard calls `dpi_reg_reset()` in its `build_phase` (before any
+transactions) and `dpi_reg_reset()` is also called from `tb_top`'s reset
+initial block after `aresetn` is released — ensuring the C model is
+synchronized with the hardware reset regardless of which order the initial
+blocks fire.
+
+---
+
+## 13. SVA Protocol Checker — `axi4lite_slave_sva`
+
+**File:** `rtl/axi4lite_slave_sva.sv`
+
+A separate module with no internal state — all logic is concurrent SVA
+properties. Bound to the DUT via `bind` in `tb_top`.
+
+### Assertion summary
+
+| Label | Property type | What it checks |
+|---|---|---|
+| `AW_VALID_STABLE` | Safety | `awvalid` must not deassert before `awready` |
+| `W_VALID_STABLE` | Safety | `wvalid` must not deassert before `wready` |
+| `AR_VALID_STABLE` | Safety | `arvalid` must not deassert before `arready` |
+| `AW_ADDR_STABLE` | Safety | `awaddr` and `awprot` must not change while `awvalid` is held |
+| `W_DATA_STABLE` | Safety | `wdata` and `wstrb` must not change while `wvalid` is held |
+| `AR_ADDR_STABLE` | Safety | `araddr` must not change while `arvalid` is held |
+| `B_RESP_ARRIVES` | Liveness | `bvalid` must assert within `TIMEOUT=32` cycles after W handshake |
+| `R_RESP_ARRIVES` | Liveness | `rvalid` must assert within `TIMEOUT=32` cycles after AR handshake |
+| `B_VALID_STABLE` | Safety | `bvalid` must not deassert before `bready` |
+| `R_VALID_STABLE` | Safety | `rvalid` must not deassert before `rready` |
+| `R_DATA_STABLE` | Safety | `rdata` must not change while `rvalid` is held |
+| `OKAY_ON_VALID_WR` | Safety | `bresp` must be OKAY on in-range write addresses |
+| `OKAY_ON_VALID_RD` | Safety | `rresp` must be OKAY on in-range read addresses |
+
+All properties use `disable iff (rst)` where `rst = !aresetn` to suppress
+false failures during reset.
+
+### Cover points
+
+Six `COV_*` cover directives ensure that each assertion is reachable:
+`AW_HANDSHAKE`, `W_HANDSHAKE`, `AR_HANDSHAKE`, `B_RESP`, `R_RESP`,
+`BSLVERR`. If a cover point is never hit, the corresponding assertion is
+vacuously passing (trivially true because the antecedent never fires) — the
+cover point catches this.
+
+---
+
+## 14. Key Wiring Walkthrough
+
+### How a single write transaction flows end to end
+
+```
+1. Test creates axi4lite_write_seq, sets addr=0x0, data=0xDEAD, strb=0xF
+2. test.run_seq(wr) → wr.start(env.agent.sqr)
+3. axi4lite_write_seq.body():
+   `uvm_do_with(req, { access==UVM_WRITE; addr==32'h0; data==32'hDEAD; strb==4'hF; })
+   - factory creates an axi4lite_seq_item (or err_seq_item if overridden)
+   - randomize() applies constraints; directed fields override random values
+   - finish_item() blocks until driver calls item_done()
+
+4. axi4lite_driver.run_phase():
+   - get_next_item(req) unblocks
+   - uvm_do_callbacks(pre_drive)    ← err_inject_cbs may modify inject_delay
+   - rsp = create copy of req
+   - do_write(req, rsp):
+     drives awaddr=0x0, awvalid=1, wdata=0xDEAD, wstrb=0xF, wvalid=1
+     waits for awready, de-asserts awvalid
+     waits for wready, de-asserts wvalid
+     waits for bvalid, captures bresp → rsp.resp = 2'b00
+   - uvm_do_callbacks(post_drive)
+   - item_done(rsp)   ← signals finish_item() to unblock; queues response
+
+5. axi4lite_write_seq.body() returns (if using write_reg helper, get_response
+   is not called; the item falls away)
+
+6. axi4lite_monitor.monitor_writes():
+   - @(monitor_cb iff (awvalid && awready)) fires → captures addr=0x0
+   - @(monitor_cb iff (wvalid && wready)) fires → captures data, strb
+   - @(monitor_cb iff (bvalid && bready)) fires → captures bresp
+   - ap.write(item) → fans out to:
+     a) sb.analysis_fifo  (enqueued)
+     b) cov.write()       (sampled immediately in monitor's thread context)
+     c) predictor.bus_in  (RAL predictor processes the item)
+
+7. axi4lite_scoreboard.run_phase():
+   - analysis_fifo.get(item) unblocks (was enqueued in step 6a)
+   - check_write(item):
+     resp is 2'b00 → no error
+     apply_shadow_write() → shadow[0] = 0xDEAD
+     dpi_reg_write(0, 0xDEAD, 0xF) → C model updated
+     pass_count++
+
+8. SVA bind (concurrent, in simulation time):
+   AW_VALID_STABLE fires on the cycle awvalid was held
+   B_RESP_ARRIVES fires once B channel completes
+   OKAY_ON_VALID_WR fires when bvalid && bready
+   All assertions pass (OKAY response, no protocol violations)
+```
+
+---
+
+## 15. Plusarg Reference
+
+| Plusarg | Type | Default | Set by | Purpose |
+|---|---|---|---|---|
+| `+UVM_TESTNAME=<name>` | string | — | Makefile | Test class to run |
+| `+UVM_VERBOSITY=<level>` | enum | `UVM_MEDIUM` | Makefile | UVM message verbosity |
+| `+MAX_ERRORS=<n>` | int | 5 | user | Max errors before report_catcher aborts |
+| `+RST_CYCLES=<n>` | int | 5 | user | Clock cycles of reset at startup |
+| `+TIMEOUT_NS=<n>` | int | 1,000,000 | Makefile | Simulation wall-clock timeout in ns |
+| `+WAVES` | flag | off | user / `make waves` | Enables waveform dump |
+
+---
+
+## 16. SV / UVM Feature Index
+
+Where to find each feature in the current codebase:
+
+### SystemVerilog
+
+| Feature | File : line range |
+|---|---|
+| Clocking block (driver) | `tb/interfaces/axi4lite_if.sv:33–45` |
+| Clocking block (monitor) | `tb/interfaces/axi4lite_if.sv:47–54` |
+| Modports | `tb/interfaces/axi4lite_if.sv:56–57` |
+| Virtual interface | `tb/agents/axi4lite_agent_pkg.sv` (driver/monitor vif field) |
+| Packed struct typedef | `tb/agents/axi4lite_agent_pkg.sv:12–15` |
+| Constrained random class | `tb/agents/axi4lite_agent_pkg.sv:20–78` |
+| `solve...before` | `tb/agents/axi4lite_agent_pkg.sv:45` |
+| `do_copy` / `$cast` | `tb/agents/axi4lite_agent_pkg.sv:52–57` |
+| `do_compare` | `tb/agents/axi4lite_agent_pkg.sv:64–71` |
+| `rand_mode(0)` | `tb/env/axi4lite_env_pkg.sv:31` |
+| `semaphore` | `tb/env/axi4lite_env_pkg.sv:19,29–36` |
+| `fork-join` (monitor) | `tb/agents/axi4lite_agent_pkg.sv:234–239` |
+| `fork-join_none` (priority test) | `tb/tests/axi4lite_test_pkg.sv:316` |
+| `fork-join_any` + `disable fork` | `tb/sequences/axi4lite_seq_lib_pkg.sv:258–270` |
+| `wait fork` | `tb/tests/axi4lite_test_pkg.sv:324` |
+| Queue literal + `foreach` | `tb/sequences/axi4lite_seq_lib_pkg.sv:146–153` |
+| Associative array + `foreach` | `tb/env/axi4lite_env_pkg.sv:112,206` |
+| `randcase` | `tb/sequences/axi4lite_seq_lib_pkg.sv:125–134` |
+| `$urandom`, `$urandom_range` | throughout |
+| `$value$plusargs` | `tb/top/tb_top.sv:32,118`, `tb/tests/axi4lite_test_pkg.sv:35` |
+| `$test$plusargs` | `tb/top/tb_top.sv:100` |
+| `$sformatf` | throughout |
+| DPI-C `import "DPI-C"` | `tb/top/tb_top.sv:3–10`, `tb/env/axi4lite_env_pkg.sv:96–101` |
+| SVA concurrent property | `rtl/axi4lite_slave_sva.sv:34–84` |
+| SVA `\|=>` | `rtl/axi4lite_slave_sva.sv:35,41,...` |
+| SVA `\|-> ##[m:n]` | `rtl/axi4lite_slave_sva.sv:62,68` |
+| SVA `disable iff` | `rtl/axi4lite_slave_sva.sv` (all properties) |
+| SVA cover | `rtl/axi4lite_slave_sva.sv:95–100` |
+| `bind` | `tb/top/tb_top.sv:67–80` |
+| Covergroup with `sample()` | `tb/env/axi4lite_env_pkg.sv:223–259` |
+| `cross` with `ignore_bins` | `tb/env/axi4lite_env_pkg.sv:258` |
+| `get_inst_coverage()` | `tb/env/axi4lite_env_pkg.sv:272` |
+| `option.per_instance`, `option.goal` | `tb/env/axi4lite_env_pkg.sv:230–231` |
+| FSM enum typedef | `rtl/axi4lite_slave.sv:24–28, 33–36` |
+
+### UVM
+
+| Feature | File : class |
+|---|---|
+| `uvm_object_utils_begin/end` | `tb/cfg/axi4lite_cfg_pkg.sv:axi4lite_agent_cfg` |
+| `uvm_field_*` macros | `tb/cfg/axi4lite_cfg_pkg.sv`, `tb/agents/axi4lite_agent_pkg.sv:seq_item` |
+| `uvm_component_utils` | all component classes |
+| `config_db::set/get` | `tb/top/tb_top.sv`, `tb/tests/axi4lite_test_pkg.sv`, `tb/agents/axi4lite_agent_pkg.sv` |
+| Config object pattern | `tb/cfg/axi4lite_cfg_pkg.sv:axi4lite_agent_cfg` |
+| Factory `type_id::create` | throughout |
+| Factory `set_type_override` | `tb/tests/axi4lite_test_pkg.sv:axi4lite_override_test` |
+| Factory `print(1)` | `tb/tests/axi4lite_test_pkg.sv:end_of_elaboration_phase` |
+| `get_type()` | `tb/tests/axi4lite_test_pkg.sv:256` |
+| `uvm_report_catcher` | `tb/env/axi4lite_env_pkg.sv:axi4lite_report_catcher` |
+| `uvm_report_cb::add` | `tb/tests/axi4lite_test_pkg.sv:52` |
+| `uvm_callback` base | `tb/agents/axi4lite_agent_pkg.sv:axi4lite_drv_cbs` |
+| `uvm_register_cb` | `tb/agents/axi4lite_agent_pkg.sv:108` |
+| `uvm_do_callbacks` | `tb/agents/axi4lite_agent_pkg.sv:132,142` |
+| `uvm_callbacks::add` | `tb/tests/axi4lite_test_pkg.sv:285` |
+| `uvm_driver #(REQ,RSP)` | `tb/agents/axi4lite_agent_pkg.sv:106` |
+| `item_done(rsp)` (response) | `tb/agents/axi4lite_agent_pkg.sv:145` |
+| `get_response()` | `tb/sequences/axi4lite_seq_lib_pkg.sv:37,86` |
+| `uvm_tlm_analysis_fifo` | `tb/env/axi4lite_env_pkg.sv:axi4lite_scoreboard` |
+| `uvm_analysis_export` | `tb/env/axi4lite_env_pkg.sv:93` |
+| `uvm_subscriber` | `tb/env/axi4lite_env_pkg.sv:axi4lite_coverage` |
+| `uvm_reg_predictor` | `tb/env/axi4lite_env_pkg.sv:288, axi4lite_env.build_phase` |
+| `print_topology()` | `tb/env/axi4lite_env_pkg.sv:start_of_simulation_phase` |
+| `uvm_reg`, `uvm_reg_field` | `tb/ral/axi4lite_ral_pkg.sv` |
+| `uvm_reg_block`, `uvm_reg_map` | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_reg_block` |
+| `uvm_reg_adapter` | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_reg_adapter` |
+| `reg2bus` / `bus2reg` | `tb/ral/axi4lite_ral_pkg.sv:139,150` |
+| `supports_byte_enable`, `provides_responses` | `tb/ral/axi4lite_ral_pkg.sv:134–135` |
+| `get_mirrored_value()` | `tb/sequences/axi4lite_seq_lib_pkg.sv:201` |
+| `uvm_reg_hw_reset_seq` | `tb/tests/axi4lite_test_pkg.sv:207` |
+| `uvm_reg_bit_bash_seq` | `tb/tests/axi4lite_test_pkg.sv:212` |
+| Virtual sequencer | `tb/env/axi4lite_env_pkg.sv:axi4lite_vsequencer` |
+| `uvm_declare_p_sequencer` | `tb/sequences/axi4lite_seq_lib_pkg.sv:221` |
+| `uvm_event_pool::get_global` | `tb/sequences/axi4lite_seq_lib_pkg.sv:243`, `tb/tests/axi4lite_test_pkg.sv:234` |
+| `uvm_barrier` | `tb/sequences/axi4lite_seq_lib_pkg.sv:248,262–267` |
+| Sequencer `lock/unlock` | `tb/sequences/axi4lite_seq_lib_pkg.sv:166,173` |
+| `uvm_do_with` | `tb/sequences/axi4lite_seq_lib_pkg.sv:60–65,84` |
+| `uvm_create` + `uvm_send` | `tb/sequences/axi4lite_seq_lib_pkg.sv:21–27,31–38` |
+| `raise_objection` with message | `tb/tests/axi4lite_test_pkg.sv` (all tests) |
+| Phases used: build, connect, end_of_elab, start_of_sim, run, extract, report | throughout |
