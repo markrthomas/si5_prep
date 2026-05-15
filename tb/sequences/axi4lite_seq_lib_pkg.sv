@@ -7,6 +7,23 @@ package axi4lite_seq_lib_pkg;
     import axi4lite_agent_pkg::*;
     import axi4lite_ral_pkg::*;
     import axi4lite_env_pkg::*;
+    import axi4lite_corner_seqs_pkg::*;
+
+    // ================================================================== //
+    // Sequence library — §2.3.1                                           //
+    // uvm_sequence_library randomly selects registered member sequences.  //
+    // Declared first so uvm_add_to_seq_lib registrations at the bottom   //
+    // of this package have a valid type to register against.              //
+    // ================================================================== //
+    class axi4lite_seq_library extends uvm_sequence_library #(axi4lite_seq_item);
+        `uvm_object_utils(axi4lite_seq_library)
+        `uvm_sequence_library_utils(axi4lite_seq_library)
+
+        function new(string name = "axi4lite_seq_library");
+            super.new(name);
+            init_sequence_library();
+        endfunction
+    endclass
 
     // ================================================================== //
     // Base sequence — provides helpers shared by all sequences             //
@@ -213,6 +230,53 @@ package axi4lite_seq_lib_pkg;
     endclass
 
     // ================================================================== //
+    // Directed sequence — §2.3.2: randsequence grammar-based stimulus     //
+    // randsequence is a pure SV construct that picks productions with     //
+    // integer weights, analogous to a weighted BNF grammar.               //
+    // num_rounds outer iterations; each inner iteration runs 3–6 txns.   //
+    // ================================================================== //
+    class axi4lite_directed_seq extends axi4lite_base_seq;
+        `uvm_object_utils(axi4lite_directed_seq)
+
+        int unsigned num_rounds = 5;
+
+        function new(string name = "axi4lite_directed_seq");
+            super.new(name);
+        endfunction
+
+        task body();
+            logic [31:0] rval;
+            repeat (num_rounds) begin
+                // randsequence: weighted grammar — weights are integer literals.
+                // WRITE:READ:WR_THEN_RD:W1C_CORNER at 3:2:4:1 ratio.
+                randsequence (main)
+                    main       : repeat ($urandom_range(3, 6)) txn;
+                    txn        : WRITE      := 3
+                               | READ       := 2
+                               | WR_THEN_RD := 4
+                               | W1C_CORNER := 1;
+
+                    // Pick between REG0 and REG1 (RW registers) via $urandom
+                    WRITE      : { write_reg(
+                                       $urandom() & 1 ? 32'h0 : 32'h4,
+                                       $urandom(), 4'hF); };
+
+                    // Shift 0–3 by 2 bits → addresses 0x0, 0x4, 0x8, 0xC
+                    READ       : { read_reg(32'($urandom_range(3) << 2), rval); };
+
+                    // Write REG0, immediately read REG0
+                    WR_THEN_RD : { write_reg(32'h0, $urandom(), 4'hF);
+                                   read_reg(32'h0, rval); };
+
+                    // W1C corner: clear lower 16 bits of REG3, then read (RC clears remaining)
+                    W1C_CORNER : { write_reg(32'hC, 32'h0000_FFFF, 4'hF);
+                                   read_reg(32'hC, rval); };
+                endsequence
+            end
+        endtask
+    endclass
+
+    // ================================================================== //
     // Virtual sequence base — accesses vsequencer's axi_sqr handle        //
     // ================================================================== //
     class axi4lite_vseq_base extends uvm_sequence;
@@ -272,6 +336,23 @@ package axi4lite_seq_lib_pkg;
             `uvm_info("STRESS", $sformatf("Stress vseq done after %0d rounds", rounds), UVM_MEDIUM)
         endtask
     endclass
+
+    // ================================================================== //
+    // Sequence library registrations — §2.3.1                             //
+    // uvm_add_to_seq_lib is a package-scope macro; must appear after all  //
+    // referenced class definitions. Registers each sequence as an         //
+    // equally-weighted candidate for axi4lite_seq_library selection.      //
+    // ================================================================== //
+    `uvm_add_to_seq_lib(axi4lite_write_seq,    axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_read_seq,     axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_wr_rd_seq,    axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_rand_seq,     axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_strb_seq,     axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_directed_seq, axi4lite_seq_library)
+    // Corner sequences (from axi4lite_corner_seqs_pkg):
+    `uvm_add_to_seq_lib(axi4lite_oob_addr_seq,   axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_all_zeros_seq,   axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_all_ones_seq,    axi4lite_seq_library)
 
 endpackage
 `endif

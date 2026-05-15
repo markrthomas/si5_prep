@@ -184,7 +184,7 @@ covergroup with timing coverpoints, loop-based CDV, cross with `ignore_bins`
 
 ---
 
-### 2.3 Sequence Library: Weighted & Directed Enhancements  *(P1 — 1 day)*
+### 2.3 Sequence Library: Weighted & Directed Enhancements  *(P1 — 1 day)* ✓ DONE
 
 #### 2.3.1 `uvm_sequence_library`
 

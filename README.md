@@ -45,16 +45,21 @@ tb/
                            perf_monitor (SLA latency tracking, $realtime, uvm_warning),
                            env (sb_env + perf_mon + RAL predictor, print_topology)
   sequences/
+    axi4lite_corner_seqs_pkg.sv  Corner-case sequences: oob_addr (c_addr_oob via
+                                  err_seq_item, start_item/randomize/finish_item),
+                                  aw_before_w, w_before_aw (inject_delay for gap),
+                                  all_zeros, all_ones (explicit data constraints)
     axi4lite_seq_lib_pkg.sv  base_seq (write_reg/read_reg helpers), write/read/
                               wr_rd/rand (randcase) / strb / priority (lock/grab) /
-                              RAL / virtual sequences (p_sequencer, uvm_barrier,
-                              fork-join_any, uvm_event_pool)
+                              directed (randsequence) / RAL / virtual sequences
+                              (p_sequencer, uvm_barrier, fork-join_any, uvm_event_pool);
+                              axi4lite_seq_library (uvm_sequence_library, uvm_add_to_seq_lib)
   tests/
     axi4lite_test_pkg.sv   base_test ($value$plusargs, report_catcher, factory print),
                            smoke / rand / ro / w1c / strb / ral (hw_reset_seq,
                            bit_bash_seq) / stress (vseq) / override (type_override) /
                            callback / priority / coverage ($get_coverage CDV loop) /
-                           perf (SLA latency) tests
+                           perf (SLA latency) / lib (uvm_sequence_library) tests
   top/
     tb_top.sv              DPI import, SVA bind, config_db wiring, VCD/SHM waves,
                            timeout guard
@@ -78,6 +83,7 @@ sim/
 |                | `uvm_reg_predictor`, `hw_reset_seq`, `bit_bash_seq`                     |
 | Callbacks      | `uvm_callback`, `uvm_register_cb`, `uvm_do_callbacks`, `uvm_callbacks::add` |
 | Sequences      | `uvm_do_with`, `uvm_create/send`, `get_response`, `randcase`,           |
+|                | `randsequence`, `uvm_sequence_library`, `uvm_add_to_seq_lib`,           |
 |                | virtual sequences, `p_sequencer`, lock/grab                             |
 | Synchronization| `uvm_event_pool`, `uvm_barrier`, `fork-join_any`, `disable fork`        |
 | Reporting      | `uvm_report_catcher`, error counting/suppression                        |
@@ -96,6 +102,7 @@ sim/
 | FSM enums              | `axi4lite_slave.sv` (`wr_state_e`, `rd_state_e`) |
 | `solve...before`       | `axi4lite_seq_item` constraint                |
 | `rand_mode()`          | `axi4lite_err_inject_cbs`                     |
+| `randsequence`         | `axi4lite_directed_seq`                       |
 | Dynamic arrays/queues  | scoreboard (`txn_log` assoc array, `strb_vals` queue) |
 | `$cast`                | RAL adapter `bus2reg`                         |
 | `fork-join{_any,_none}`| monitor, stress vseq, priority test           |
@@ -113,7 +120,7 @@ make xcelium
 # Specific test + seed
 make xcelium TEST=axi4lite_rand_test SEED=42
 
-# All 11 tests
+# All 12 tests
 make regression
 
 # Random test across 10 seeds
@@ -157,3 +164,4 @@ make cov_report
 | `axi4lite_priority_test`    | Sequencer lock/grab with background traffic       |
 | `axi4lite_coverage_test`    | CDV loop: `$get_coverage()` until 90% goal        |
 | `axi4lite_perf_test`        | SLA latency tracking via `axi4lite_perf_monitor`  |
+| `axi4lite_lib_test`         | `uvm_sequence_library` random selection (20–40 sequences) |

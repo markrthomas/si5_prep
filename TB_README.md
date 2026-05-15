@@ -36,24 +36,32 @@ and the specific SV/UVM features each piece demonstrates.
    - 9.4 [Coverage Collector](#94-coverage-collector--axi4lite_coverage)
    - 9.5 [Performance Monitor](#95-performance-monitor--axi4lite_perf_monitor)
    - 9.6 [Environment](#96-environment--axi4lite_env)
-10. [Sequence Library — `axi4lite_seq_lib_pkg`](#10-sequence-library--axi4lite_seq_lib_pkg)
-    - 10.1 [Base Sequence](#101-base-sequence--axi4lite_base_seq)
-    - 10.2 [Write Sequence](#102-write-sequence--axi4lite_write_seq)
-    - 10.3 [Read Sequence](#103-read-sequence--axi4lite_read_seq)
-    - 10.4 [Write-then-Readback Sequence](#104-write-then-readback--axi4lite_wr_rd_seq)
-    - 10.5 [Random Sequence](#105-random-sequence--axi4lite_rand_seq)
-    - 10.6 [Byte-Lane Stress Sequence](#106-byte-lane-stress--axi4lite_strb_seq)
-    - 10.7 [Priority Sequence](#107-priority-sequence--axi4lite_priority_seq)
-    - 10.8 [RAL Sequence](#108-ral-sequence--axi4lite_ral_seq)
-    - 10.9 [Virtual Sequence Base](#109-virtual-sequence-base--axi4lite_vseq_base)
-    - 10.10 [Stress Virtual Sequence](#1010-stress-virtual-sequence--axi4lite_stress_vseq)
-11. [Test Package — `axi4lite_test_pkg`](#11-test-package--axi4lite_test_pkg)
-12. [TB Top — `tb_top`](#12-tb-top--tb_top)
-13. [DPI-C Golden Model — `axi4lite_dpi.c`](#13-dpi-c-golden-model--axi4lite_dpic)
-14. [SVA Protocol Checker — `axi4lite_slave_sva`](#14-sva-protocol-checker--axi4lite_slave_sva)
-15. [Key Wiring Walkthrough](#15-key-wiring-walkthrough)
-16. [Plusarg Reference](#16-plusarg-reference)
-17. [SV / UVM Feature Index](#17-sv--uvm-feature-index)
+10. [Corner-Case Sequences — `axi4lite_corner_seqs_pkg`](#10-corner-case-sequences--axi4lite_corner_seqs_pkg)
+    - 10.1 [OOB Address Sequence](#101-oob-address-sequence--axi4lite_oob_addr_seq)
+    - 10.2 [AW-Before-W Sequence](#102-aw-before-w-sequence--axi4lite_aw_before_w_seq)
+    - 10.3 [W-Before-AW Sequence](#103-w-before-aw-sequence--axi4lite_w_before_aw_seq)
+    - 10.4 [All-Zeros Sequence](#104-all-zeros-sequence--axi4lite_all_zeros_seq)
+    - 10.5 [All-Ones Sequence](#105-all-ones-sequence--axi4lite_all_ones_seq)
+11. [Sequence Library — `axi4lite_seq_lib_pkg`](#11-sequence-library--axi4lite_seq_lib_pkg)
+    - 11.1 [Sequence Library Class](#111-sequence-library--axi4lite_seq_library)
+    - 11.2 [Base Sequence](#112-base-sequence--axi4lite_base_seq)
+    - 11.3 [Write Sequence](#113-write-sequence--axi4lite_write_seq)
+    - 11.4 [Read Sequence](#114-read-sequence--axi4lite_read_seq)
+    - 11.5 [Write-then-Readback Sequence](#115-write-then-readback--axi4lite_wr_rd_seq)
+    - 11.6 [Random Sequence](#116-random-sequence--axi4lite_rand_seq)
+    - 11.7 [Byte-Lane Stress Sequence](#117-byte-lane-stress--axi4lite_strb_seq)
+    - 11.8 [Directed Sequence (randsequence)](#118-directed-sequence--axi4lite_directed_seq)
+    - 11.9 [Priority Sequence](#119-priority-sequence--axi4lite_priority_seq)
+    - 11.10 [RAL Sequence](#1110-ral-sequence--axi4lite_ral_seq)
+    - 11.11 [Virtual Sequence Base](#1111-virtual-sequence-base--axi4lite_vseq_base)
+    - 11.12 [Stress Virtual Sequence](#1112-stress-virtual-sequence--axi4lite_stress_vseq)
+12. [Test Package — `axi4lite_test_pkg`](#12-test-package--axi4lite_test_pkg)
+13. [TB Top — `tb_top`](#13-tb-top--tb_top)
+14. [DPI-C Golden Model — `axi4lite_dpi.c`](#14-dpi-c-golden-model--axi4lite_dpic)
+15. [SVA Protocol Checker — `axi4lite_slave_sva`](#15-sva-protocol-checker--axi4lite_slave_sva)
+16. [Key Wiring Walkthrough](#16-key-wiring-walkthrough)
+17. [Plusarg Reference](#17-plusarg-reference)
+18. [SV / UVM Feature Index](#18-sv--uvm-feature-index)
 
 ---
 
@@ -64,10 +72,12 @@ Compilation must follow this dependency order (bottom = fewest imports):
 ```
 axi4lite_test_pkg
     └── axi4lite_seq_lib_pkg
+            ├── axi4lite_corner_seqs_pkg ← NEW (§2.3.3)
+            │       └── axi4lite_agent_pkg
+            │               └── axi4lite_cfg_pkg
             └── axi4lite_env_pkg
                     ├── axi4lite_sb_pkg          ← NEW (§2.1)
-                    │       └── axi4lite_agent_pkg
-                    │               └── axi4lite_cfg_pkg
+                    │       └── axi4lite_agent_pkg  (same)
                     ├── axi4lite_ral_pkg
                     │       └── axi4lite_agent_pkg  (same)
                     └── axi4lite_agent_pkg  (same)
@@ -1016,14 +1026,140 @@ expected hierarchy was built.
 
 ---
 
-## 10. Sequence Library — `axi4lite_seq_lib_pkg`
+## 10. Corner-Case Sequences — `axi4lite_corner_seqs_pkg`
 
-**File:** `tb/sequences/axi4lite_seq_lib_pkg.sv`  
-**Imports:** `uvm_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`, `axi4lite_env_pkg`
+**File:** `tb/sequences/axi4lite_corner_seqs_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_agent_pkg`
+
+Directed corner-case sequences (§2.3.3). Compiled before `axi4lite_seq_lib_pkg`
+so the sequence library can register them with `uvm_add_to_seq_lib`. All classes
+extend `uvm_sequence #(axi4lite_seq_item)` directly to avoid importing the
+sequence library package (which would create a circular dependency).
+
+All sequences use the explicit `start_item(item)` → `item.randomize() with {...}`
+→ `finish_item(item)` flow rather than `uvm_do_with`, giving full control over
+which constraints are active.
 
 ---
 
-### 10.1 Base Sequence — `axi4lite_base_seq`
+### 10.1 OOB Address Sequence — `axi4lite_oob_addr_seq`
+
+Sends `num_txns` (default 8) writes to out-of-range addresses and expects
+`SLVERR` on each. Uses `axi4lite_err_seq_item` directly (constructed via
+`type_id::create`, not via a global factory override) so the `c_addr_oob`
+constraint (`addr[31:4] != 0`) is always active regardless of the current
+test's factory state.
+
+```
+start_item(err_item)
+err_item.randomize() with { access==UVM_WRITE; strb==4'hF; }
+finish_item(err_item)
+get_response(rsp)   ← checks rsp.resp == 2'b10
+```
+
+**Why create `axi4lite_err_seq_item` directly?** The factory override mechanism
+used by `axi4lite_override_test` is a global substitution. Using it here would
+also override items in the predictor and RAL adapter. Direct construction keeps
+the override contained to this sequence.
+
+---
+
+### 10.2 AW-Before-W Sequence — `axi4lite_aw_before_w_seq`
+
+Sends `num_txns` writes with `inject_delay = gap_cycles` (default 3). The
+driver idles `gap_cycles` cycles before driving AW+W. With the §2.5 driver
+enhancement (true channel separation), this would assert AW first and W
+`gap_cycles` later, exercising the `WS_AW` FSM path in the DUT. Currently
+demonstrates the `inject_delay` mechanism and the `start_item/randomize/finish_item`
+explicit flow with `addr inside {32'h0, 32'h4}` inline constraint.
+
+---
+
+### 10.3 W-Before-AW Sequence — `axi4lite_w_before_aw_seq`
+
+Symmetrical to §10.2. `inject_delay inside {[1:5]}` randomized each transaction.
+Demonstrates using a range inline constraint on a `rand` field that already has
+`c_delay` (`inside {[0:4]}`). The inline constraint is compatible with the
+existing constraint (1–4 is a subset of 0–4), so no contradiction.
+
+---
+
+### 10.4 All-Zeros Sequence — `axi4lite_all_zeros_seq`
+
+Writes `32'h0` to REG0 and REG1 (`addr inside {32'h0, 32'h4}`) using the
+inline constraint `data == 32'h0`. Since `data` has no class-level value
+constraint (only type constraint), this is satisfiable. Reads back both
+registers. Demonstrates passing a fixed `data` value through the constraint
+solver rather than using a direct field assignment before `uvm_send`.
+
+Iterates using `foreach (addrs[i])` on a fixed-size array
+`logic [31:0] addrs[2] = '{32'h0, 32'h4}` — shows fixed-size unpacked array
+initialization with the `'{...}` literal syntax.
+
+---
+
+### 10.5 All-Ones Sequence — `axi4lite_all_ones_seq`
+
+Identical structure to §10.4 but uses `data == 32'hFFFF_FFFF`. REG0 and REG1
+are fully RW, so the readback should return `0xFFFF_FFFF`. The predictor
+correctly models this; the checker verifies actual vs. expected.
+
+---
+
+## 11. Sequence Library — `axi4lite_seq_lib_pkg`
+
+**File:** `tb/sequences/axi4lite_seq_lib_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_agent_pkg`, `axi4lite_ral_pkg`, `axi4lite_env_pkg`,
+`axi4lite_corner_seqs_pkg`
+
+---
+
+### 11.1 Sequence Library — `axi4lite_seq_library`
+
+`extends uvm_sequence_library #(axi4lite_seq_item)`
+
+Declared at the top of the package so subsequent `uvm_add_to_seq_lib` macro
+invocations have a valid type to register against.
+
+```systemverilog
+`uvm_object_utils(axi4lite_seq_library)
+`uvm_sequence_library_utils(axi4lite_seq_library)
+
+function new(string name = "axi4lite_seq_library");
+    super.new(name);
+    init_sequence_library();  // populates the internal sequence list from registrations
+endfunction
+```
+
+**Registration** (at package scope, after all sequence definitions):
+```systemverilog
+`uvm_add_to_seq_lib(axi4lite_write_seq,    axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_read_seq,     axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_wr_rd_seq,    axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_rand_seq,     axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_strb_seq,     axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_directed_seq, axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_oob_addr_seq, axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_all_zeros_seq, axi4lite_seq_library)
+`uvm_add_to_seq_lib(axi4lite_all_ones_seq,  axi4lite_seq_library)
+```
+
+`uvm_add_to_seq_lib` is a package-level macro that expands to a static variable
+initialization, executed once at elaboration. It registers the sequence type
+with the library's internal type table.
+
+**Selection modes** (set by the test before calling `lib.start()`):
+- `UVM_SEQ_LIB_RAND` — purely random, each sequence equally probable
+- `UVM_SEQ_LIB_RANDC` — random without replacement until all sequences run once
+- `UVM_SEQ_LIB_ITEM` — drive individual items directly
+- `UVM_SEQ_LIB_DEFAULT` — default library behavior
+
+`min_random_count` and `max_random_count` control how many sequences are run
+before the library sequence completes. Used by `axi4lite_lib_test`.
+
+---
+
+### 11.2 Base Sequence — `axi4lite_base_seq`
 
 `extends uvm_sequence #(axi4lite_seq_item)`
 
@@ -1051,7 +1187,7 @@ the `get_response()` call.
 
 ---
 
-### 10.2 Write Sequence — `axi4lite_write_seq`
+### 11.3 Write Sequence — `axi4lite_write_seq`
 
 Randomizable fields: `addr`, `data`, `strb`.  
 Constraints: `addr inside {0,4,8,12}`, `strb != 4'h0`,
@@ -1074,7 +1210,7 @@ of the same name inside the inline constraint block.
 
 ---
 
-### 10.3 Read Sequence — `axi4lite_read_seq`
+### 11.4 Read Sequence — `axi4lite_read_seq`
 
 Randomizable: `addr`. Non-rand output: `rdata`.
 
@@ -1092,7 +1228,7 @@ The response is logged at `UVM_HIGH` (visible with `+UVM_VERBOSITY=UVM_HIGH`).
 
 ---
 
-### 10.4 Write-then-Readback — `axi4lite_wr_rd_seq`
+### 11.5 Write-then-Readback — `axi4lite_wr_rd_seq`
 
 Iterates over REG0 and REG1 (indices 0 and 1). For each:
 1. Generates a random 32-bit value with `$urandom()`.
@@ -1105,7 +1241,7 @@ The informational log is for human inspection of the waveform alongside the log.
 
 ---
 
-### 10.5 Random Sequence — `axi4lite_rand_seq`
+### 11.6 Random Sequence — `axi4lite_rand_seq`
 
 `num_txns` (default 20) fully random transactions. Uses `randcase` for 2:1
 write/read weighting:
@@ -1123,7 +1259,7 @@ in the SV constraint solver and is seeded by the simulation seed (`-svseed`).
 
 ---
 
-### 10.6 Byte-Lane Stress — `axi4lite_strb_seq`
+### 11.7 Byte-Lane Stress — `axi4lite_strb_seq`
 
 Demonstrates SV queue syntax:
 
@@ -1138,7 +1274,46 @@ effect. The scoreboard handles the per-byte-lane prediction accurately because
 
 ---
 
-### 10.7 Priority Sequence — `axi4lite_priority_seq`
+### 11.8 Directed Sequence — `axi4lite_directed_seq`
+
+`extends axi4lite_base_seq`
+
+Demonstrates `randsequence` — a SystemVerilog construct for grammar-based
+weighted stimulus generation. `randsequence` is rarely shown in interview
+examples but directly demonstrates understanding of advanced SV stimulus
+generation beyond simple `randcase`.
+
+#### `randsequence` structure
+
+```systemverilog
+randsequence (main)
+    main       : repeat ($urandom_range(3, 6)) txn;
+    txn        : WRITE := 3 | READ := 2 | WR_THEN_RD := 4 | W1C_CORNER := 1;
+    WRITE      : { write_reg(...); };
+    READ       : { read_reg(...); };
+    WR_THEN_RD : { write_reg(32'h0, ...); read_reg(32'h0, rval); };
+    W1C_CORNER : { write_reg(32'hC, 32'h0000_FFFF, 4'hF); read_reg(32'hC, rval); };
+endsequence
+```
+
+Each production (`main`, `txn`, etc.) maps to either a sequence of items or a
+weighted alternative list. The `:=` weights are integer proportional: `WRITE(3)`,
+`READ(2)`, `WR_THEN_RD(4)`, `W1C_CORNER(1)` — the grammar fires each at
+3/10, 2/10, 4/10, 1/10 probability respectively.
+
+**`randsequence` vs `randcase`:**
+- `randcase` picks one branch per call — single-level selection
+- `randsequence` models a full grammar with recursive productions, repetitions,
+  and named alternatives — multi-level, state-aware stimulus
+
+The outer `repeat (num_rounds)` loop re-executes the grammar `num_rounds` times
+(default 5), each run selecting 3–6 inner transactions. This demonstrates that
+`randsequence` can appear inside a loop and will use the simulation seed for
+reproducibility.
+
+---
+
+### 11.9 Priority Sequence — `axi4lite_priority_seq`
 
 Demonstrates `m_sequencer.lock(this)` / `m_sequencer.unlock(this)`:
 
@@ -1154,7 +1329,7 @@ atomically to completion before the background traffic resumes.
 
 ---
 
-### 10.8 RAL Sequence — `axi4lite_ral_seq`
+### 11.10 RAL Sequence — `axi4lite_ral_seq`
 
 `extends uvm_sequence` (not parameterized — RAL sequences start on any sequencer).
 
@@ -1173,7 +1348,7 @@ internal sequence, which is required for proper objection and phase management.
 
 ---
 
-### 10.9 Virtual Sequence Base — `axi4lite_vseq_base`
+### 11.11 Virtual Sequence Base — `axi4lite_vseq_base`
 
 `extends uvm_sequence`  
 `\`uvm_declare_p_sequencer(axi4lite_vsequencer)`
@@ -1197,7 +1372,7 @@ the virtual sequence holds the objection, and the subsequence runs under it.
 
 ---
 
-### 10.10 Stress Virtual Sequence — `axi4lite_stress_vseq`
+### 11.12 Stress Virtual Sequence — `axi4lite_stress_vseq`
 
 `extends axi4lite_vseq_base`
 
@@ -1239,7 +1414,7 @@ a known simplification.
 
 ---
 
-## 11. Test Package — `axi4lite_test_pkg`
+## 12. Test Package — `axi4lite_test_pkg`
 
 **File:** `tb/tests/axi4lite_test_pkg.sv`
 
@@ -1302,6 +1477,7 @@ Reports the number of errors caught by `axi4lite_report_catcher`.
 | `axi4lite_priority_test` | `priority_seq`, `rand_seq(20)` | Background traffic in `fork-join_none`; priority sequence acquires lock; `wait fork` ensures completion |
 | `axi4lite_coverage_test` | `rand_seq(batch_size)` × N | CDV loop: repeats 25-txn random batches calling `$get_coverage()` until ≥90% or 20 iterations |
 | `axi4lite_perf_test` | `rand_seq(100)` | 100 random transactions; `perf_mon.report_phase` prints avg/max latency and SLA results |
+| `axi4lite_lib_test` | `axi4lite_seq_library` (20–40 runs) | `UVM_SEQ_LIB_RAND` mode; randomly selects from 9 registered sequences including corner cases |
 
 #### `axi4lite_ral_test` — built-in sequence detail
 
@@ -1344,7 +1520,7 @@ callback list for the specific driver instance `env.agent.drv`.
 
 ---
 
-## 12. TB Top — `tb_top`
+## 13. TB Top — `tb_top`
 
 **File:** `tb/top/tb_top.sv`
 
@@ -1440,7 +1616,7 @@ simulations from consuming resources indefinitely.
 
 ---
 
-## 13. DPI-C Golden Model — `axi4lite_dpi.c`
+## 14. DPI-C Golden Model — `axi4lite_dpi.c`
 
 **File:** `dpi/axi4lite_dpi.c`
 
@@ -1480,7 +1656,7 @@ blocks fire.
 
 ---
 
-## 14. SVA Protocol Checker — `axi4lite_slave_sva`
+## 15. SVA Protocol Checker — `axi4lite_slave_sva`
 
 **File:** `rtl/axi4lite_slave_sva.sv`
 
@@ -1518,7 +1694,7 @@ cover point catches this.
 
 ---
 
-## 15. Key Wiring Walkthrough
+## 16. Key Wiring Walkthrough
 
 ### How a single write transaction flows end to end
 
@@ -1578,7 +1754,7 @@ cover point catches this.
 
 ---
 
-## 16. Plusarg Reference
+## 17. Plusarg Reference
 
 | Plusarg | Type | Default | Set by | Purpose |
 |---|---|---|---|---|
@@ -1591,7 +1767,7 @@ cover point catches this.
 
 ---
 
-## 17. SV / UVM Feature Index
+## 18. SV / UVM Feature Index
 
 Where to find each feature in the current codebase:
 
@@ -1634,6 +1810,9 @@ Where to find each feature in the current codebase:
 | `option.per_instance`, `option.goal` | `tb/env/axi4lite_env_pkg.sv:230–231` |
 | `$get_coverage()` (CDV loop) | `tb/tests/axi4lite_test_pkg.sv:axi4lite_coverage_test` |
 | `$realtime` (ns → ps timing) | `tb/agents/axi4lite_agent_pkg.sv:axi4lite_monitor` |
+| `randsequence` | `tb/sequences/axi4lite_seq_lib_pkg.sv:axi4lite_directed_seq` |
+| Fixed-size unpacked array `'{...}` | `tb/sequences/axi4lite_corner_seqs_pkg.sv:axi4lite_all_zeros_seq` |
+| `constraint_mode` (via err_seq_item) | `tb/sequences/axi4lite_corner_seqs_pkg.sv:axi4lite_oob_addr_seq` |
 | FSM enum typedef | `rtl/axi4lite_slave.sv:24–28, 33–36` |
 
 ### UVM
@@ -1665,6 +1844,9 @@ Where to find each feature in the current codebase:
 | `uvm_subscriber` (predictor) | `tb/env/axi4lite_sb_pkg.sv:axi4lite_predictor` |
 | `uvm_subscriber` (coverage) | `tb/env/axi4lite_env_pkg.sv:axi4lite_coverage` |
 | `uvm_subscriber` (SLA monitor) | `tb/env/axi4lite_env_pkg.sv:axi4lite_perf_monitor` |
+| `uvm_sequence_library` | `tb/sequences/axi4lite_seq_lib_pkg.sv:axi4lite_seq_library` |
+| `uvm_add_to_seq_lib` | `tb/sequences/axi4lite_seq_lib_pkg.sv` (package scope) |
+| `UVM_SEQ_LIB_RAND` selection mode | `tb/tests/axi4lite_test_pkg.sv:axi4lite_lib_test` |
 | `uvm_reg_predictor` | `tb/env/axi4lite_env_pkg.sv:axi4lite_env.build_phase` |
 | `print_topology()` | `tb/env/axi4lite_env_pkg.sv:start_of_simulation_phase` |
 | `uvm_reg`, `uvm_reg_field` | `tb/ral/axi4lite_ral_pkg.sv` |

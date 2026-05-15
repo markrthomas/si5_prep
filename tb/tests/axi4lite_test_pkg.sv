@@ -388,5 +388,34 @@ package axi4lite_test_pkg;
         endtask
     endclass
 
+    // ================================================================== //
+    // Sequence library test — §2.3.1: exercises uvm_sequence_library      //
+    // selection modes. The library randomly picks from all registered     //
+    // member sequences (including corner sequences from §2.3.3) for a    //
+    // total of min_random_count–max_random_count sequence executions.     //
+    // ================================================================== //
+    class axi4lite_lib_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_lib_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_seq_library lib;
+            phase.raise_objection(this, "lib_test started");
+
+            lib = axi4lite_seq_library::type_id::create("lib");
+            // UVM_SEQ_LIB_RAND: purely random selection (each item equally probable)
+            // Alternatives: UVM_SEQ_LIB_RANDC (no repeat until exhausted),
+            //               UVM_SEQ_LIB_ITEM (drive one item at a time),
+            //               UVM_SEQ_LIB_DEFAULT (type default)
+            lib.selection_mode   = UVM_SEQ_LIB_RAND;
+            lib.min_random_count = 20;
+            lib.max_random_count = 40;
+
+            run_seq(lib);
+
+            phase.drop_objection(this, "lib_test done");
+        endtask
+    endclass
+
 endpackage
 `endif

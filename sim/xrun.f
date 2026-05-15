@@ -14,6 +14,7 @@
 ../tb/ral/axi4lite_ral_pkg.sv
 ../tb/env/axi4lite_sb_pkg.sv
 ../tb/env/axi4lite_env_pkg.sv
+../tb/sequences/axi4lite_corner_seqs_pkg.sv
 ../tb/sequences/axi4lite_seq_lib_pkg.sv
 ../tb/tests/axi4lite_test_pkg.sv
 
