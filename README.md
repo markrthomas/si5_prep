@@ -20,6 +20,8 @@ Write simultaneously to both AW+W channels; out-of-range address (bits[31:4]≠0
 rtl/
   axi4lite_slave.sv        FSM-based DUT (WS/RS state machines, single always_ff)
   axi4lite_slave_sva.sv    SVA protocol checker — bound to DUT via tb_top bind
+  axi4lite_formal_props.sv Standalone formal module (JasperGold/VC Formal) with
+                           assume + assert; lint with `make formal_check`
 
 dpi/
   axi4lite_dpi.c           C golden model (shadow registers); imported via DPI-C
@@ -102,7 +104,10 @@ sim/
 
 | Feature                | Location                                      |
 |------------------------|-----------------------------------------------|
-| SVA concurrent props   | `axi4lite_slave_sva.sv` (properties, sequences, bind) |
+| SVA concurrent props   | `axi4lite_slave_sva.sv` (safety, liveness, FSM, perf-bound) |
+| SVA liveness (`\|-> ##[m:n]`) | `axi4lite_slave_sva.sv` (§2.7.1–§2.7.3) |
+| SVA FSM state-machine props | `axi4lite_slave_sva.sv` (§2.7.2: WS/RS state checks) |
+| SVA `assume` + formal module | `axi4lite_formal_props.sv` (JasperGold/VC Formal) |
 | DPI-C                  | `dpi/axi4lite_dpi.c` + `tb_top.sv` imports   |
 | Clocking blocks        | `axi4lite_if.sv` (driver_cb / monitor_cb)    |
 | Packed struct          | `axi4lite_agent_pkg.sv` (`axi4lite_resp_t`)  |
@@ -157,6 +162,7 @@ make vcs    TEST=axi4lite_smoke_test
 make verilator_check          # Verilator lint
 make iverilog_sim             # iverilog compile + run smoke TB
 make rtl_check                # both
+make formal_check             # Verilator lint of axi4lite_formal_props.sv
 
 # Coverage report (Xcelium imc)
 make cov_report

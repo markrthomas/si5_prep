@@ -2,6 +2,7 @@
 // Usage: xrun -f sim/xrun.f [simulation flags]
 
 // RTL (DUT + SVA module for bind)
+// Note: axi4lite_formal_props.sv is a standalone formal-tool target; not in UVM flow
 ../rtl/axi4lite_slave.sv
 ../rtl/axi4lite_slave_sva.sv
 

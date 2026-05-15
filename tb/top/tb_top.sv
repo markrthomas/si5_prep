@@ -76,7 +76,8 @@ module tb_top;
         .araddr  (araddr),  .arprot  (arprot),
         .arvalid (arvalid), .arready (arready),
         .rdata   (rdata),   .rresp   (rresp),
-        .rvalid  (rvalid),  .rready  (rready)
+        .rvalid  (rvalid),  .rready  (rready),
+        .wr_state(wr_state), .rd_state(rd_state)
     );
 
     // ------------------------------------------------------------------ //

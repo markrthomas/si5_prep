@@ -24,7 +24,10 @@ module axi4lite_slave_sva #(
     input logic [DATA_W-1:0]   rdata,
     input logic [1:0]          rresp,
     input logic                rvalid,
-    input logic                rready
+    input logic                rready,
+    // §2.7.2: FSM state inputs for state-machine properties
+    input logic [1:0]          wr_state,  // WS_IDLE=0, WS_AW=1, WS_W=2, WS_RESP=3
+    input logic                rd_state   // RS_IDLE=0, RS_DATA=1
 );
 
     // ------------------------------------------------------------------
@@ -71,9 +74,22 @@ module axi4lite_slave_sva #(
     endproperty
 
     // ------------------------------------------------------------------
+    // FSM state encodings — match typedef enums in axi4lite_slave.sv
+    // ------------------------------------------------------------------
+    localparam logic [1:0] WS_IDLE = 2'b00;
+    localparam logic [1:0] WS_AW   = 2'b01;
+    localparam logic [1:0] WS_W    = 2'b10;
+    localparam logic [1:0] WS_RESP = 2'b11;
+    localparam logic       RS_IDLE = 1'b0;
+    localparam logic       RS_DATA = 1'b1;
+
+    // ------------------------------------------------------------------
     // Response must arrive within TIMEOUT cycles of the last handshake
     // ------------------------------------------------------------------
     localparam int TIMEOUT = 32;
+
+    // Tight performance bound: response within PERF_BOUND cycles
+    localparam int PERF_BOUND = 8;
 
     property p_b_response_arrives;
         @(posedge aclk) disable iff (rst)
@@ -101,6 +117,77 @@ module axi4lite_slave_sva #(
     property p_rdata_stable;
         @(posedge aclk) disable iff (rst)
         (rvalid && !rready) |=> $stable(rdata);
+    endproperty
+
+    // ------------------------------------------------------------------
+    // §2.7.1 Liveness: xVALID must eventually be accepted (AXI4-Lite §A3.2)
+    // ------------------------------------------------------------------
+    property p_aw_must_be_accepted;
+        @(posedge aclk) disable iff (rst)
+        awvalid |-> ##[1:TIMEOUT] awready;
+    endproperty
+
+    property p_w_must_be_accepted;
+        @(posedge aclk) disable iff (rst)
+        wvalid |-> ##[1:TIMEOUT] wready;
+    endproperty
+
+    property p_ar_must_be_accepted;
+        @(posedge aclk) disable iff (rst)
+        arvalid |-> ##[1:TIMEOUT] arready;
+    endproperty
+
+    // ------------------------------------------------------------------
+    // §2.7.2 FSM state-machine properties
+    // ------------------------------------------------------------------
+
+    // WS_AW state: awready must be deasserted (address already latched)
+    property p_ws_aw_stable;
+        @(posedge aclk) disable iff (rst)
+        (wr_state == WS_AW) |-> !awready;
+    endproperty
+
+    // WS_W state: wready must be deasserted (data already latched)
+    property p_ws_w_stable;
+        @(posedge aclk) disable iff (rst)
+        (wr_state == WS_W) |-> !wready;
+    endproperty
+
+    // bvalid is only driven in WS_RESP
+    property p_bvalid_implies_resp_state;
+        @(posedge aclk) disable iff (rst)
+        bvalid |-> (wr_state == WS_RESP);
+    endproperty
+
+    // After B handshake, FSM returns to WS_IDLE next cycle
+    property p_b_handshake_to_idle;
+        @(posedge aclk) disable iff (rst)
+        (bvalid && bready) |=> (wr_state == WS_IDLE);
+    endproperty
+
+    // rvalid is only driven in RS_DATA
+    property p_rvalid_implies_data_state;
+        @(posedge aclk) disable iff (rst)
+        rvalid |-> (rd_state == RS_DATA);
+    endproperty
+
+    // After R handshake, read FSM returns to RS_IDLE next cycle
+    property p_r_handshake_to_idle;
+        @(posedge aclk) disable iff (rst)
+        (rvalid && rready) |=> (rd_state == RS_IDLE);
+    endproperty
+
+    // ------------------------------------------------------------------
+    // §2.7.3 Performance bounds: response within PERF_BOUND cycles
+    // ------------------------------------------------------------------
+    property p_write_perf_bound;
+        @(posedge aclk) disable iff (rst)
+        (awvalid && awready) |-> ##[0:PERF_BOUND] (bvalid && bready);
+    endproperty
+
+    property p_read_perf_bound;
+        @(posedge aclk) disable iff (rst)
+        (arvalid && arready) |-> ##[0:PERF_BOUND] (rvalid && rready);
     endproperty
 
     // ------------------------------------------------------------------
@@ -133,6 +220,23 @@ module axi4lite_slave_sva #(
     OKAY_ON_VALID_WR:  assert property (p_okay_on_valid_wr_addr) else $error("[SVA] SLVERR on in-range write address");
     OKAY_ON_VALID_RD:  assert property (p_okay_on_valid_rd_addr) else $error("[SVA] SLVERR on in-range read address");
 
+    // §2.7.1 Liveness
+    AW_MUST_ACCEPT:    assert property (p_aw_must_be_accepted)   else $error("[SVA] awvalid not accepted within timeout");
+    W_MUST_ACCEPT:     assert property (p_w_must_be_accepted)    else $error("[SVA] wvalid not accepted within timeout");
+    AR_MUST_ACCEPT:    assert property (p_ar_must_be_accepted)   else $error("[SVA] arvalid not accepted within timeout");
+
+    // §2.7.2 FSM state-machine
+    WS_AW_NO_AWREADY:  assert property (p_ws_aw_stable)              else $error("[SVA] awready asserted in WS_AW");
+    WS_W_NO_WREADY:    assert property (p_ws_w_stable)               else $error("[SVA] wready asserted in WS_W");
+    BVALID_IN_RESP:    assert property (p_bvalid_implies_resp_state)  else $error("[SVA] bvalid outside WS_RESP");
+    B_HS_TO_IDLE:      assert property (p_b_handshake_to_idle)        else $error("[SVA] wr_state not WS_IDLE after B handshake");
+    RVALID_IN_DATA:    assert property (p_rvalid_implies_data_state)  else $error("[SVA] rvalid outside RS_DATA");
+    R_HS_TO_IDLE:      assert property (p_r_handshake_to_idle)        else $error("[SVA] rd_state not RS_IDLE after R handshake");
+
+    // §2.7.3 Performance bounds
+    WR_PERF_BOUND:     assert property (p_write_perf_bound)  else $error("[SVA] write response exceeded PERF_BOUND cycles");
+    RD_PERF_BOUND:     assert property (p_read_perf_bound)   else $error("[SVA] read response exceeded PERF_BOUND cycles");
+
     // ------------------------------------------------------------------
     // Cover points — ensures assertions are reachable
     // ------------------------------------------------------------------
@@ -142,5 +246,11 @@ module axi4lite_slave_sva #(
     COV_B_RESP:       cover property (@(posedge aclk) disable iff (rst) bvalid  && bready);
     COV_R_RESP:       cover property (@(posedge aclk) disable iff (rst) rvalid  && rready);
     COV_BSLVERR:      cover property (@(posedge aclk) disable iff (rst) bvalid && bready && bresp == 2'b10);
+
+    // §2.7.2 FSM state covers
+    COV_WS_AW:        cover property (@(posedge aclk) disable iff (rst) wr_state == WS_AW);
+    COV_WS_W:         cover property (@(posedge aclk) disable iff (rst) wr_state == WS_W);
+    COV_WS_RESP:      cover property (@(posedge aclk) disable iff (rst) wr_state == WS_RESP);
+    COV_RS_DATA:      cover property (@(posedge aclk) disable iff (rst) rd_state == RS_DATA);
 
 endmodule

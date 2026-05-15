@@ -571,7 +571,7 @@ per-register covergroup
 
 ---
 
-### 2.7 SVA Enhancement: Liveness, State-Machine & Formal Properties  *(P2 — 1 day)*
+### 2.7 SVA Enhancement: Liveness, State-Machine & Formal Properties  *(P2 — 1 day)*  ✓ DONE
 
 #### 2.7.1 Liveness Properties
 

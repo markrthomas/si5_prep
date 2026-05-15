@@ -73,6 +73,7 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
 .PHONY: all xcelium questa vcs \
         waves regression rand_regress \
         verilator_check iverilog_check iverilog_sim \
+        formal_check \
         cov_report clean help
 
 all: xcelium
@@ -164,6 +165,11 @@ iverilog_sim: iverilog_check
 
 rtl_check: verilator_check iverilog_sim
 
+# Lint formal props module (standalone, no UVM/clocking blocks)
+formal_check:
+	$(VERILATOR) $(VLT_FLAGS) ../rtl/axi4lite_slave.sv ../rtl/axi4lite_formal_props.sv
+	@echo "Formal props lint: PASSED"
+
 # ==================================================================== #
 # CLEAN                                                                 #
 # ==================================================================== #
@@ -196,6 +202,7 @@ help:
 	@echo "   iverilog_check   Compile with iverilog"
 	@echo "   iverilog_sim     Compile + run smoke TB"
 	@echo "   rtl_check        Both verilator + iverilog"
+	@echo "   formal_check     Verilator lint of formal props module"
 	@echo ""
 	@echo " Variables:"
 	@echo "   TEST=<classname>  UVM test (default: $(TEST))"

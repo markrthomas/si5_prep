@@ -1760,14 +1760,22 @@ an ambiguous reset/non-reset state on the same edge.
 ```systemverilog
 bind axi4lite_slave axi4lite_slave_sva #(
     .ADDR_W(ADDR_W), .DATA_W(DATA_W)
-) u_sva (.*);
+) u_sva (
+    .aclk(aclk), .aresetn(aresetn),
+    .awaddr(awaddr), .awprot(awprot), .awvalid(awvalid), .awready(awready),
+    .wdata(wdata),   .wstrb(wstrb),   .wvalid(wvalid),   .wready(wready),
+    .bresp(bresp),   .bvalid(bvalid), .bready(bready),
+    .araddr(araddr), .arprot(arprot), .arvalid(arvalid), .arready(arready),
+    .rdata(rdata),   .rresp(rresp),   .rvalid(rvalid),   .rready(rready),
+    .wr_state(wr_state), .rd_state(rd_state)
+);
 ```
 
 The `bind` statement instantiates `axi4lite_slave_sva` inside every instance
-of `axi4lite_slave`. The `.*` auto-connects ports by name — it connects the
-SVA module's ports to the DUT's internal signals. Since the DUT parameters
-`ADDR_W` and `DATA_W` are visible inside the bind scope, they are passed
-directly.
+of `axi4lite_slave`. Ports are connected explicitly so that `wr_state` and
+`rd_state` (the DUT's internal FSM registers) are passed through for
+FSM state-machine properties. Since the DUT parameters `ADDR_W` and `DATA_W`
+are visible inside the bind scope, they are passed directly.
 
 ### `config_db` wiring
 
@@ -1852,36 +1860,84 @@ blocks fire.
 **File:** `rtl/axi4lite_slave_sva.sv`
 
 A separate module with no internal state — all logic is concurrent SVA
-properties. Bound to the DUT via `bind` in `tb_top`.
-
-### Assertion summary
-
-| Label | Property type | What it checks |
-|---|---|---|
-| `AW_VALID_STABLE` | Safety | `awvalid` must not deassert before `awready` |
-| `W_VALID_STABLE` | Safety | `wvalid` must not deassert before `wready` |
-| `AR_VALID_STABLE` | Safety | `arvalid` must not deassert before `arready` |
-| `AW_ADDR_STABLE` | Safety | `awaddr` and `awprot` must not change while `awvalid` is held |
-| `W_DATA_STABLE` | Safety | `wdata` and `wstrb` must not change while `wvalid` is held |
-| `AR_ADDR_STABLE` | Safety | `araddr` must not change while `arvalid` is held |
-| `B_RESP_ARRIVES` | Liveness | `bvalid` must assert within `TIMEOUT=32` cycles after W handshake |
-| `R_RESP_ARRIVES` | Liveness | `rvalid` must assert within `TIMEOUT=32` cycles after AR handshake |
-| `B_VALID_STABLE` | Safety | `bvalid` must not deassert before `bready` |
-| `R_VALID_STABLE` | Safety | `rvalid` must not deassert before `rready` |
-| `R_DATA_STABLE` | Safety | `rdata` must not change while `rvalid` is held |
-| `OKAY_ON_VALID_WR` | Safety | `bresp` must be OKAY on in-range write addresses |
-| `OKAY_ON_VALID_RD` | Safety | `rresp` must be OKAY on in-range read addresses |
+properties. Bound to the DUT via `bind` in `tb_top`. The module receives two
+extra ports `wr_state` and `rd_state` (the DUT's internal FSM registers) so
+that FSM state-machine properties can reference them without relying on
+implicit scope visibility.
 
 All properties use `disable iff (rst)` where `rst = !aresetn` to suppress
 false failures during reset.
 
+### Assertion summary
+
+#### Safety — handshake stability (§A3.2.1)
+
+| Label | What it checks |
+|---|---|
+| `AW_VALID_STABLE` | `awvalid` must not deassert before `awready` |
+| `W_VALID_STABLE` | `wvalid` must not deassert before `wready` |
+| `AR_VALID_STABLE` | `arvalid` must not deassert before `arready` |
+| `AW_ADDR_STABLE` | `awaddr`/`awprot` must not change while `awvalid` held |
+| `W_DATA_STABLE` | `wdata`/`wstrb` must not change while `wvalid` held |
+| `AR_ADDR_STABLE` | `araddr` must not change while `arvalid` held |
+| `B_VALID_STABLE` | `bvalid` must not deassert before `bready` |
+| `R_VALID_STABLE` | `rvalid` must not deassert before `rready` |
+| `R_DATA_STABLE` | `rdata` must not change while `rvalid` held |
+| `OKAY_ON_VALID_WR` | `bresp` must be OKAY on in-range write addresses |
+| `OKAY_ON_VALID_RD` | `rresp` must be OKAY on in-range read addresses |
+
+#### Liveness — responses must arrive (§2.7.1)
+
+| Label | What it checks |
+|---|---|
+| `B_RESP_ARRIVES` | `bvalid` within `TIMEOUT=32` cycles after W handshake |
+| `R_RESP_ARRIVES` | `rvalid` within `TIMEOUT=32` cycles after AR handshake |
+| `AW_MUST_ACCEPT` | `awready` asserted within `TIMEOUT` cycles of `awvalid` |
+| `W_MUST_ACCEPT`  | `wready` asserted within `TIMEOUT` cycles of `wvalid` |
+| `AR_MUST_ACCEPT` | `arready` asserted within `TIMEOUT` cycles of `arvalid` |
+
+#### FSM state-machine (§2.7.2)
+
+| Label | What it checks |
+|---|---|
+| `WS_AW_NO_AWREADY` | In `WS_AW`, `awready` must be deasserted (addr already latched) |
+| `WS_W_NO_WREADY` | In `WS_W`, `wready` must be deasserted (data already latched) |
+| `BVALID_IN_RESP` | `bvalid` is only asserted in `WS_RESP` state |
+| `B_HS_TO_IDLE` | B-channel handshake must transition FSM to `WS_IDLE` next cycle |
+| `RVALID_IN_DATA` | `rvalid` is only asserted in `RS_DATA` state |
+| `R_HS_TO_IDLE` | R-channel handshake must transition FSM to `RS_IDLE` next cycle |
+
+#### Performance bounds (§2.7.3)
+
+| Label | What it checks |
+|---|---|
+| `WR_PERF_BOUND` | Write response `bvalid && bready` within `PERF_BOUND=8` cycles of AW handshake |
+| `RD_PERF_BOUND` | Read response `rvalid && rready` within `PERF_BOUND=8` cycles of AR handshake |
+
 ### Cover points
 
-Six `COV_*` cover directives ensure that each assertion is reachable:
-`AW_HANDSHAKE`, `W_HANDSHAKE`, `AR_HANDSHAKE`, `B_RESP`, `R_RESP`,
-`BSLVERR`. If a cover point is never hit, the corresponding assertion is
-vacuously passing (trivially true because the antecedent never fires) — the
-cover point catches this.
+Ten `COV_*` cover directives ensure assertions are reachable and FSM states
+are exercised: `AW_HANDSHAKE`, `W_HANDSHAKE`, `AR_HANDSHAKE`, `B_RESP`,
+`R_RESP`, `BSLVERR`, `WS_AW`, `WS_W`, `WS_RESP`, `RS_DATA`.
+
+### Standalone formal module — `axi4lite_formal_props`
+
+**File:** `rtl/axi4lite_formal_props.sv`
+
+A companion module for JasperGold / VC Formal use. It has identical port
+declarations to `axi4lite_slave_sva` but adds `assume` directives to
+constrain the environment (master-side obligations) in addition to the DUT
+`assert` properties. Key assumptions:
+
+- Master must not withdraw `xVALID` before `xREADY` (same as simulation properties)
+- `bready` / `rready` must eventually be asserted within `TIMEOUT` cycles
+- Payload must remain stable while `xVALID` held
+
+This module is not included in the UVM filelist. Lint it separately with:
+
+```bash
+cd sim && make formal_check
+```
 
 ---
 
@@ -1989,12 +2045,15 @@ Where to find each feature in the current codebase:
 | `$test$plusargs` | `tb/top/tb_top.sv:100` |
 | `$sformatf` | throughout |
 | DPI-C `import "DPI-C"` | `tb/top/tb_top.sv:3–10`, `tb/env/axi4lite_sb_pkg.sv:axi4lite_checker` |
-| SVA concurrent property | `rtl/axi4lite_slave_sva.sv:34–84` |
-| SVA `\|=>` | `rtl/axi4lite_slave_sva.sv:35,41,...` |
-| SVA `\|-> ##[m:n]` | `rtl/axi4lite_slave_sva.sv:62,68` |
+| SVA concurrent property | `rtl/axi4lite_slave_sva.sv` |
+| SVA `\|=>` (next-cycle) | `rtl/axi4lite_slave_sva.sv` (stability properties) |
+| SVA `\|-> ##[m:n]` (liveness) | `rtl/axi4lite_slave_sva.sv` (liveness + perf bound properties) |
 | SVA `disable iff` | `rtl/axi4lite_slave_sva.sv` (all properties) |
-| SVA cover | `rtl/axi4lite_slave_sva.sv:95–100` |
-| `bind` | `tb/top/tb_top.sv:67–80` |
+| SVA cover | `rtl/axi4lite_slave_sva.sv` (COV_* directives) |
+| SVA FSM state properties | `rtl/axi4lite_slave_sva.sv` (§2.7.2 — BVALID_IN_RESP, B_HS_TO_IDLE, etc.) |
+| SVA `assume` (formal env) | `rtl/axi4lite_formal_props.sv` (AXI_A_* assumptions) |
+| Standalone formal props module | `rtl/axi4lite_formal_props.sv` |
+| `bind` with explicit ports | `tb/top/tb_top.sv` (passes wr_state, rd_state) |
 | Covergroup with `sample()` | `tb/env/axi4lite_env_pkg.sv:223–259` |
 | `cross` with `ignore_bins` | `tb/env/axi4lite_env_pkg.sv:258` |
 | `get_inst_coverage()` | `tb/env/axi4lite_env_pkg.sv:272` |
