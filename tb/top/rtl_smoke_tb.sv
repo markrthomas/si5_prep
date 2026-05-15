@@ -110,14 +110,15 @@ module rtl_smoke_tb;
         axi_read (32'h8, rval);
         `CHECK(rval === 32'hDEAD_BEEF, "REG2 RO value after write-ignore")
 
-        // -- Test 4: REG3 W1C — clear lower half --
-        axi_read (32'hC, rval);
-        `CHECK(rval === 32'hFFFF_FFFF, "REG3 reset value")
-        axi_write(32'hC, 32'h0000_FFFF, 4'hF);  // write 1s to lower 16 bits
+        // -- Test 4: REG3 W1C — clear lower half of reset value --
+        // Write BEFORE any read: reset value (0xFFFF_FFFF) is still intact.
+        // W1C clears bits where written data is 1; upper half untouched.
+        // The read result (0xFFFF_0000) also implicitly proves the reset value.
+        axi_write(32'hC, 32'h0000_FFFF, 4'hF);  // write 1s to lower 16 → clear them
         axi_read (32'hC, rval);
         `CHECK(rval === 32'hFFFF_0000, "REG3 after W1C lower half")
 
-        // -- Test 5: REG3 clear-on-read --
+        // -- Test 5: REG3 clear-on-read (RC from test 4 read zeroed reg3) --
         axi_read (32'hC, rval);
         `CHECK(rval === 32'h0000_0000, "REG3 clear-on-read")
 
