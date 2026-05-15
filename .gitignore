@@ -1,0 +1,10 @@
+xcelium.d/
+INCA_libs/
+*.shm/
+*.log
+*.key
+*.diag
+*.dsn
+.simvision/
+sim/*.log
+sim/xcelium.d/
