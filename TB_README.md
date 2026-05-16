@@ -275,10 +275,8 @@ by the agent, which then re-broadcasts it to its children.
 | `drv_vif` | `virtual axi4lite_if.driver_mp` | null | Driver virtual interface — set by `tb_top` |
 | `mon_vif` | `virtual axi4lite_if.monitor_mp` | null | Monitor virtual interface — set by `tb_top` |
 | `is_active` | `uvm_active_passive_enum` | `UVM_ACTIVE` | Controls whether driver/sequencer are created |
-| `has_coverage` | `bit` | 1 | Coverage enable flag (not yet wired to conditional instantiation) |
-| `has_callbacks` | `bit` | 1 | Callback enable flag (informational) |
-| `resp_timeout_cycles` | `int unsigned` | 100 | SVA assertion timeout (not currently plumbed to SVA) |
-| `drv_idle_cycles` | `int unsigned` | 2 | Idle cycles injected by driver between transactions (not yet used) |
+| `has_coverage` | `bit` | 1 | When 0, env skips creating `cov` and `perf_mon` — useful for passive agents or resource-constrained runs |
+| `drv_idle_cycles` | `int unsigned` | 2 | Clock cycles the driver idles (calls `idle_bus()` + waits) after every completed transaction before accepting the next item |
 | `bready_mode` | `bp_mode_e` | `BP_ALWAYS_READY` | Back-pressure policy for B channel: `BP_ALWAYS_READY` / `BP_RANDOM` / `BP_NEVER_READY` |
 | `rready_mode` | `bp_mode_e` | `BP_ALWAYS_READY` | Back-pressure policy for R channel |
 | `bp_deassert_cycles` | `int unsigned` | 3 | Extra stall cycles after `bvalid`/`rvalid` asserts in `BP_NEVER_READY` mode |

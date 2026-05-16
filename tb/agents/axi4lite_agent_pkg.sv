@@ -148,6 +148,12 @@ package axi4lite_agent_pkg;
 
                 // Put response back so sequences can call get_response()
                 seq_item_port.item_done(rsp);
+
+                // Inter-transaction gap: idle bus for drv_idle_cycles clocks
+                if (cfg.drv_idle_cycles > 0) begin
+                    idle_bus();
+                    repeat (cfg.drv_idle_cycles) @(vif.driver_cb);
+                end
             end
         endtask
 

@@ -302,8 +302,8 @@ package axi4lite_env_pkg;
 
         axi4lite_agent          agent;
         axi4lite_sb_env         sb_env;   // nested scoreboard env (predictor + checker)
-        axi4lite_coverage       cov;
-        axi4lite_perf_monitor   perf_mon;
+        axi4lite_coverage       cov;      // null when has_coverage=0
+        axi4lite_perf_monitor   perf_mon; // null when has_coverage=0
         axi4lite_vsequencer     vseqr;
         axi4lite_reg_block      regblock;
         uvm_reg_predictor #(axi4lite_seq_item) predictor;
@@ -313,14 +313,23 @@ package axi4lite_env_pkg;
         endfunction
 
         function void build_phase(uvm_phase phase);
+            axi4lite_agent_cfg   env_cfg;
             axi4lite_reg_adapter adapter;
             super.build_phase(phase);
 
+            // Retrieve cfg to gate optional components; non-fatal if absent
+            // (passive agents in multi-env may not set this path)
+            if (!uvm_config_db #(axi4lite_agent_cfg)::get(this, "agent", "cfg", env_cfg))
+                env_cfg = axi4lite_agent_cfg::type_id::create("env_cfg_default");
+
             agent    = axi4lite_agent::type_id::create("agent",    this);
             sb_env   = axi4lite_sb_env::type_id::create("sb_env",  this);
-            cov      = axi4lite_coverage::type_id::create("cov",    this);
-            perf_mon = axi4lite_perf_monitor::type_id::create("perf_mon", this);
             vseqr    = axi4lite_vsequencer::type_id::create("vseqr", this);
+
+            if (env_cfg.has_coverage) begin
+                cov      = axi4lite_coverage::type_id::create("cov",     this);
+                perf_mon = axi4lite_perf_monitor::type_id::create("perf_mon", this);
+            end
 
             // Build and integrate register block
             regblock  = axi4lite_reg_block::type_id::create("regblock");
@@ -341,9 +350,9 @@ package axi4lite_env_pkg;
             agent.ap.connect(sb_env.predictor.analysis_export);
             agent.ap.connect(sb_env.checker.actual_imp);
 
-            // Monitor → coverage + performance monitor
-            agent.ap.connect(cov.analysis_export);
-            agent.ap.connect(perf_mon.analysis_export);
+            // Monitor → coverage + performance monitor (only when has_coverage=1)
+            if (cov     != null) agent.ap.connect(cov.analysis_export);
+            if (perf_mon != null) agent.ap.connect(perf_mon.analysis_export);
 
             // Monitor → RAL predictor (keeps mirror values current)
             agent.ap.connect(predictor.bus_in);

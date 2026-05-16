@@ -20,8 +20,6 @@ package axi4lite_cfg_pkg;
         `uvm_object_utils_begin(axi4lite_agent_cfg)
             `uvm_field_enum(uvm_active_passive_enum, is_active,       UVM_ALL_ON)
             `uvm_field_int (has_coverage,                             UVM_ALL_ON)
-            `uvm_field_int (has_callbacks,                            UVM_ALL_ON)
-            `uvm_field_int (resp_timeout_cycles,                      UVM_ALL_ON)
             `uvm_field_int (drv_idle_cycles,                          UVM_ALL_ON)
             `uvm_field_enum(bp_mode_e, bready_mode,                   UVM_ALL_ON)
             `uvm_field_enum(bp_mode_e, rready_mode,                   UVM_ALL_ON)
@@ -32,11 +30,9 @@ package axi4lite_cfg_pkg;
         virtual axi4lite_if.driver_mp  drv_vif;
         virtual axi4lite_if.monitor_mp mon_vif;
 
-        uvm_active_passive_enum is_active         = UVM_ACTIVE;
-        bit                     has_coverage      = 1;
-        bit                     has_callbacks     = 1;
-        int unsigned            resp_timeout_cycles = 100;  // assertion timeout
-        int unsigned            drv_idle_cycles     = 2;    // idle beats between txns
+        uvm_active_passive_enum is_active       = UVM_ACTIVE;
+        bit                     has_coverage    = 1;         // gates cov + perf_mon in env
+        int unsigned            drv_idle_cycles = 2;         // idle clocks between transactions
 
         // Back-pressure configuration (§2.5.1)
         bp_mode_e    bready_mode        = BP_ALWAYS_READY;  // B channel default
