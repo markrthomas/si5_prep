@@ -772,7 +772,7 @@ event-based inter-component notification via global event pool
 
 ---
 
-### 2.10 Multiple-Initiator Scenario  *(P3 — 1 day)*
+### 2.10 Multiple-Initiator Scenario  *(P3 — 1 day)*  ✓ DONE
 
 **Motivation.** Real AXI4-Lite fabrics have multiple masters. Demonstrating a
 multi-master TB setup shows understanding of arbitration and the agent

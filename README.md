@@ -22,6 +22,7 @@ rtl/
   axi4lite_slave_sva.sv    SVA protocol checker — bound to DUT via tb_top bind
   axi4lite_formal_props.sv Standalone formal module (JasperGold/VC Formal) with
                            assume + assert; lint with `make formal_check`
+  axi4lite_arbiter.sv      Round-robin 2:1 AXI4-Lite arbiter for §2.10 multi-master TB
 
 dpi/
   axi4lite_dpi.c           C golden model (shadow registers); imported via DPI-C
@@ -49,6 +50,9 @@ tb/
                            coverage (cross, ignore_bins, timing coverpoints, $get_coverage),
                            perf_monitor (SLA latency tracking, $realtime, uvm_warning),
                            env (sb_env + perf_mon + RAL predictor, print_topology)
+    axi4lite_multi_env_pkg.sv  §2.10: multi_vseqr (sqr0/sqr1/rst_vif handles),
+                           interleave_vseq (uvm_barrier, fork-join), multi_env
+                           (two active agents + passive monitor + passive cfg)
   sequences/
     axi4lite_corner_seqs_pkg.sv  Corner-case sequences: oob_addr (c_addr_oob via
                                   err_seq_item, start_item/randomize/finish_item),
@@ -70,11 +74,14 @@ tb/
   top/
     tb_top.sv              DPI import, SVA bind, config_db wiring, VCD/SHM waves,
                            timeout guard
+    tb_top_multi.sv        §2.10: separate top with mst0_if/mst1_if/dut_if + arbiter;
+                           per-agent config_db paths; same SVA bind
     rtl_smoke_tb.sv        Non-UVM smoke TB (iverilog/Verilator compatible)
 
 sim/
   Makefile                 Multi-sim: xcelium / questa / vcs / verilator / iverilog
   xrun.f                   Xcelium filelist
+  xrun_multi.f             §2.10: filelist for tb_top_multi (includes arbiter + multi_env_pkg)
   questa.f                 Questa filelist
   vcs.f                    VCS filelist
 ```
@@ -101,6 +108,7 @@ sim/
 | Coverage       | Covergroup with `cross`, `ignore_bins`, `get_inst_coverage()`, timing coverpoints, `$get_coverage()` CDV loop |
 | Performance    | `uvm_subscriber` SLA monitor, `$realtime` latency capture, `config_db`-configurable thresholds |
 | Back-pressure  | `bp_mode_e` enum, `handle_b_channel`/`handle_r_channel` driver tasks, `BP_ALWAYS_READY`/`BP_RANDOM`/`BP_NEVER_READY` |
+| Multi-initiator | Two active agents + passive monitor; round-robin arbiter; `axi4lite_multi_vseqr` (sqr0/sqr1/rst_vif); `uvm_barrier` interleave; per-agent `config_db` paths; `UVM_PASSIVE` cfg |
 
 ## SystemVerilog features demonstrated
 
@@ -143,7 +151,7 @@ make xcelium
 # Specific test + seed
 make xcelium TEST=axi4lite_rand_test SEED=42
 
-# All 15 tests
+# All 17 tests (single-agent)
 make regression
 
 # Random test across 10 seeds
@@ -167,6 +175,9 @@ make verilator_check          # Verilator lint
 make iverilog_sim             # iverilog compile + run smoke TB
 make rtl_check                # both
 make formal_check             # Verilator lint of axi4lite_formal_props.sv
+
+# Multi-initiator test (§2.10 — arbiter + two active agents)
+make multi_test
 
 # Coverage report (Xcelium imc)
 make cov_report
@@ -194,3 +205,4 @@ make cov_report
 | `axi4lite_backdoor_test`    | RAL frontdoor/backdoor compare; `poke()` + frontdoor verify; W1C+RC mirror |
 | `axi4lite_reset_test`       | Cold/mid-write/glitch/repeated resets via `rst_if`; recovery verified |
 | `axi4lite_recording_test`   | `begin_tr`/`end_tr` waveform annotation; `uvm_event_pool` write-done counting |
+| `axi4lite_multi_test`       | §2.10: two active agents through arbiter; interleaved traffic via `uvm_barrier`; uses `tb_top_multi` + `xrun_multi.f`; run with `make multi_test` |

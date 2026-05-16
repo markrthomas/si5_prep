@@ -63,9 +63,13 @@ and the specific SV/UVM features each piece demonstrates.
 13. [TB Top — `tb_top`](#13-tb-top--tb_top)
 14. [DPI-C Golden Model — `axi4lite_dpi.c`](#14-dpi-c-golden-model--axi4lite_dpic)
 15. [SVA Protocol Checker — `axi4lite_slave_sva`](#15-sva-protocol-checker--axi4lite_slave_sva)
-16. [Key Wiring Walkthrough](#16-key-wiring-walkthrough)
-17. [Plusarg Reference](#17-plusarg-reference)
-18. [SV / UVM Feature Index](#18-sv--uvm-feature-index)
+16. [Multi-Initiator — Arbiter + Multi-Env (§2.10)](#16-multi-initiator--arbiter--multi-env-210)
+    - 16.1 [Round-Robin Arbiter — `axi4lite_arbiter`](#161-round-robin-arbiter--axi4lite_arbiter)
+    - 16.2 [Multi-Agent Env Package — `axi4lite_multi_env_pkg`](#162-multi-agent-env-package--axi4lite_multi_env_pkg)
+    - 16.3 [Multi-Initiator TB Top — `tb_top_multi`](#163-multi-initiator-tb-top--tb_top_multi)
+17. [Key Wiring Walkthrough](#17-key-wiring-walkthrough)
+18. [Plusarg Reference](#18-plusarg-reference)
+19. [SV / UVM Feature Index](#19-sv--uvm-feature-index)
 
 ---
 
@@ -75,21 +79,25 @@ Compilation must follow this dependency order (bottom = fewest imports):
 
 ```
 axi4lite_test_pkg
+    ├── axi4lite_multi_env_pkg  ← NEW (§2.10)
+    │       └── axi4lite_seq_lib_pkg   (same tree below)
     └── axi4lite_seq_lib_pkg
-            ├── axi4lite_corner_seqs_pkg ← NEW (§2.3.3)
+            ├── axi4lite_corner_seqs_pkg ← (§2.3.3)
             │       └── axi4lite_agent_pkg
             │               └── axi4lite_cfg_pkg
             └── axi4lite_env_pkg
-                    ├── axi4lite_sb_pkg          ← NEW (§2.1)
+                    ├── axi4lite_sb_pkg          ← (§2.1)
                     │       └── axi4lite_agent_pkg  (same)
                     ├── axi4lite_ral_pkg
                     │       └── axi4lite_agent_pkg  (same)
                     └── axi4lite_agent_pkg  (same)
 ```
 
-`tb_top` imports every package and is compiled last.
-`axi4lite_if` is a bare interface (no package), compiled before anything that
-references `virtual axi4lite_if.*`.
+`tb_top` and `tb_top_multi` import every package and are compiled last.
+`axi4lite_if` and `rst_if` are bare interfaces (no package), compiled before
+anything that references `virtual axi4lite_if.*` or `virtual rst_if.*`.
+`axi4lite_multi_env_pkg` must explicitly import `axi4lite_seq_lib_pkg` (and its
+transitive deps) because SV package imports are not transitive.
 
 ---
 
@@ -1774,6 +1782,7 @@ Reports the number of errors caught by `axi4lite_report_catcher`.
 | `axi4lite_backdoor_test` | `axi4lite_backdoor_seq`, inline RAL ops | Frontdoor→backdoor compare; `poke()` verify; REG3 W1C+RC `post_read` mirror check |
 | `axi4lite_reset_test` | `axi4lite_reset_vseq` | cold/mid-write/glitch/repeated reset scenarios via `rst_if.assert_reset()`; REG0/REG3 recovery verification |
 | `axi4lite_recording_test` | `axi4lite_write_seq` × 10 | drives 10 writes; background thread counts `axi4l_write_done` events via `uvm_event_pool`; verifies `begin_tr`/`end_tr` annotation |
+| `axi4lite_multi_test` | `axi4lite_interleave_vseq` | extends `uvm_test` directly (not base_test); builds `axi4lite_multi_env`; 20 txns per agent interleaved via `uvm_barrier`; run via `make multi_test` with `tb_top_multi` |
 
 #### `axi4lite_ral_test` — built-in sequence detail
 
@@ -2046,7 +2055,179 @@ cd sim && make formal_check
 
 ---
 
-## 16. Key Wiring Walkthrough
+## 16. Multi-Initiator — Arbiter + Multi-Env (§2.10)
+
+This section covers the three new components added in §2.10: the round-robin
+AXI4-Lite arbiter RTL, the multi-agent environment package, and the separate
+TB top that wires them together.
+
+### 16.1 Round-Robin Arbiter — `axi4lite_arbiter`
+
+**File:** `rtl/axi4lite_arbiter.sv`
+
+A 2:1 AXI4-Lite mux-arbiter that serializes two master interfaces onto one
+slave interface. It is instantiated in `tb_top_multi` so that two independent
+UVM active agents can drive the single-slave DUT concurrently.
+
+#### Arbitration policy
+
+```
+sel (combinatorial RR selection):
+    if last_grant == 0  → prefer master 1 (then fall back to 0)
+    if last_grant == 1  → prefer master 0 (then fall back to 1)
+
+eff_grant = busy ? grant : sel   // locked during transaction
+```
+
+Once a transaction starts (`busy=1`), `grant` is frozen until the response
+handshake completes (`bvalid && bready` or `rvalid && rready`). This prevents
+mid-transaction grant switching which would violate AXI ordering.
+
+#### Key signals
+
+| Signal | Description |
+|---|---|
+| `busy` | 1 while a transaction is in flight |
+| `grant` | Registered grant: 0 = master 0 owns the bus, 1 = master 1 |
+| `last_grant` | Which master was granted last (used for RR decision) |
+| `eff_grant` | Combinatorial: `busy ? grant : sel` — used for address channel mux |
+
+#### Stability note
+
+B/R valid gating uses the registered `grant` (not `eff_grant`):
+```systemverilog
+assign m0_bvalid = (!grant) & s_bvalid & busy;
+assign m1_bvalid =   grant  & s_bvalid & busy;
+```
+Using `eff_grant` here would glitch during the cycle before `busy` asserts,
+momentarily gating a slave B/R response to both masters at once.
+
+---
+
+### 16.2 Multi-Agent Env Package — `axi4lite_multi_env_pkg`
+
+**File:** `tb/env/axi4lite_multi_env_pkg.sv`  
+**Imports:** `uvm_pkg`, `axi4lite_cfg_pkg`, `axi4lite_agent_pkg`, `axi4lite_sb_pkg`,
+`axi4lite_env_pkg`, `axi4lite_seq_lib_pkg`
+
+Contains three classes: the multi-handle virtual sequencer, the interleave
+virtual sequence, and the multi-agent environment.
+
+#### `axi4lite_multi_vseqr extends uvm_sequencer`
+
+Holds three handles set during `axi4lite_multi_env.connect_phase`:
+
+| Handle | Type | What it points to |
+|---|---|---|
+| `sqr0` | `uvm_sequencer #(axi4lite_seq_item)` | `mst0.sqr` — master 0 agent sequencer |
+| `sqr1` | `uvm_sequencer #(axi4lite_seq_item)` | `mst1.sqr` — master 1 agent sequencer |
+| `rst_vif` | `virtual rst_if.ctrl_mp` | reset interface modport from config_db |
+
+#### `axi4lite_interleave_vseq extends uvm_sequence`
+
+```systemverilog
+`uvm_declare_p_sequencer(axi4lite_multi_vseqr)
+int unsigned num_txns = 20;
+
+task body();
+    axi4lite_rand_seq seq0, seq1;
+    uvm_barrier bar = new("interleave_bar", 2);
+    seq0.num_txns = num_txns;  seq1.num_txns = num_txns;
+    fork
+        begin seq0.start(p_sequencer.sqr0, this); bar.wait_for(); end
+        begin seq1.start(p_sequencer.sqr1, this); bar.wait_for(); end
+    join
+endtask
+```
+
+Both `seq0` and `seq1` run in parallel. The `uvm_barrier` with threshold=2
+means neither branch can release the `fork` until both sequences complete,
+preventing the join from exiting prematurely.
+
+`uvm_declare_p_sequencer` binds the `p_sequencer` handle to
+`axi4lite_multi_vseqr` specifically — if the sequence is accidentally started
+on a different sequencer type, UVM issues `uvm_fatal` with a clear message.
+
+#### `axi4lite_multi_env extends uvm_env`
+
+```
+build_phase:
+    mst0    = axi4lite_agent::type_id::create("mst0", this)   ← UVM_ACTIVE
+    mst1    = axi4lite_agent::type_id::create("mst1", this)   ← UVM_ACTIVE
+    mon_ag  = axi4lite_agent::type_id::create("mon_ag", this) ← UVM_PASSIVE
+    vseqr   = axi4lite_multi_vseqr::type_id::create("vseqr", this)
+    sb_env  = axi4lite_sb_env::type_id::create("sb_env", this)
+    cov     = axi4lite_coverage::type_id::create("cov", this)
+
+connect_phase:
+    mon_ag.ap.connect(sb_env.predictor.analysis_export)
+    mon_ag.ap.connect(sb_env.checker.actual_imp)
+    mon_ag.ap.connect(cov.analysis_export)
+    sb_env.predictor.ap.connect(sb_env.checker.expected_imp)
+    vseqr.sqr0 = mst0.sqr;  vseqr.sqr1 = mst1.sqr
+    uvm_config_db::get(..., "rst_vif", vseqr.rst_vif)
+```
+
+`mon_ag` is configured with `cfg_mon.is_active = UVM_PASSIVE` before creation
+so only its monitor is instantiated (no driver or sequencer). It observes the
+DUT-side interface (`dut_if.monitor_mp`) and drives the scoreboard and coverage
+collectors exactly as in the single-agent environment.
+
+The two active agents (`mst0`, `mst1`) use per-agent config_db paths set by
+`tb_top_multi` (see §16.3) so each retrieves its own interface modport.
+
+---
+
+### 16.3 Multi-Initiator TB Top — `tb_top_multi`
+
+**File:** `tb/top/tb_top_multi.sv`
+
+A separate top module (not `tb_top`) that instantiates three AXI4-Lite
+interface instances and wires the arbiter between them:
+
+```
+mst0_if  ──┐
+            ├── u_arb (axi4lite_arbiter) ──► dut_if ──► u_dut (axi4lite_slave)
+mst1_if  ──┘
+```
+
+#### Per-agent config_db paths
+
+```systemverilog
+// mst0 driver — path scoped to the mst0 agent component
+uvm_config_db #(virtual axi4lite_if.driver_mp)::set(
+    null, "uvm_test_top.env.mst0", "drv_vif", mst0_if.driver_mp);
+
+// mst1 driver
+uvm_config_db #(virtual axi4lite_if.driver_mp)::set(
+    null, "uvm_test_top.env.mst1", "drv_vif", mst1_if.driver_mp);
+
+// passive monitor — watches DUT-side interface
+uvm_config_db #(virtual axi4lite_if.monitor_mp)::set(
+    null, "uvm_test_top.env.mon_ag", "mon_vif", dut_if.monitor_mp);
+```
+
+Using component-specific paths (rather than the wildcard `"*"`) prevents a
+second `config_db::get` match from returning the wrong interface to an agent.
+
+#### SVA bind
+
+`tb_top_multi` repeats the same `bind axi4lite_slave axi4lite_slave_sva ...`
+statement as `tb_top`. Because a `bind` in a separately compiled module applies
+to all instances of the target globally, having both tops in the same compilation
+unit would cause a double-bind. `xrun_multi.f` excludes `tb_top.sv` to avoid
+this.
+
+#### Simulation entry point
+
+```bash
+make multi_test
+# Internally: xrun -f sim/xrun_multi.f -top tb_top_multi +UVM_TESTNAME=axi4lite_multi_test
+```
+
+---
+
+## 17. Key Wiring Walkthrough
 
 ### How a single write transaction flows end to end
 
@@ -2106,7 +2287,7 @@ cd sim && make formal_check
 
 ---
 
-## 17. Plusarg Reference
+## 18. Plusarg Reference
 
 | Plusarg | Type | Default | Set by | Purpose |
 |---|---|---|---|---|
@@ -2119,7 +2300,7 @@ cd sim && make formal_check
 
 ---
 
-## 18. SV / UVM Feature Index
+## 19. SV / UVM Feature Index
 
 Where to find each feature in the current codebase:
 
@@ -2177,6 +2358,9 @@ Where to find each feature in the current codebase:
 | Interface `modport` with task import | `tb/interfaces/rst_if.sv:ctrl_mp` |
 | Multiple `virtual` vif handles in vseqr | `tb/env/axi4lite_env_pkg.sv:axi4lite_vsequencer` |
 | Scenario-parameterized testing (`struct`) | `tb/sequences/axi4lite_seq_lib_pkg.sv:axi4lite_reset_vseq` |
+| Round-robin arbiter (`always_comb` + `always_ff`) | `rtl/axi4lite_arbiter.sv` |
+| Per-agent `config_db` scoped paths | `tb/top/tb_top_multi.sv` |
+| Multiple `virtual` vif handles in multi vseqr | `tb/env/axi4lite_multi_env_pkg.sv:axi4lite_multi_vseqr` |
 
 ### UVM
 
@@ -2232,9 +2416,12 @@ Where to find each feature in the current codebase:
 | `uvm_event_pool::get_global` | `tb/sequences/axi4lite_seq_lib_pkg.sv`, `tb/tests/axi4lite_test_pkg.sv` |
 | `begin_tr` / `end_tr` | `tb/agents/axi4lite_agent_pkg.sv:monitor_writes, monitor_reads` |
 | `uvm_event.trigger(data)` / `wait_trigger_data` | `tb/agents/axi4lite_agent_pkg.sv` → `tb/tests/axi4lite_test_pkg.sv:axi4lite_recording_test` |
-| `uvm_barrier` | `tb/sequences/axi4lite_seq_lib_pkg.sv:248,262–267` |
+| `uvm_barrier` | `tb/sequences/axi4lite_seq_lib_pkg.sv:248,262–267`; `tb/env/axi4lite_multi_env_pkg.sv:axi4lite_interleave_vseq` |
 | Sequencer `lock/unlock` | `tb/sequences/axi4lite_seq_lib_pkg.sv:166,173` |
 | `uvm_do_with` | `tb/sequences/axi4lite_seq_lib_pkg.sv:60–65,84` |
 | `uvm_create` + `uvm_send` | `tb/sequences/axi4lite_seq_lib_pkg.sv:21–27,31–38` |
 | `raise_objection` with message | `tb/tests/axi4lite_test_pkg.sv` (all tests) |
 | Phases used: build, connect, end_of_elab, start_of_sim, run, extract, report | throughout |
+| Multiple active agents + passive agent (`UVM_PASSIVE`) | `tb/env/axi4lite_multi_env_pkg.sv:axi4lite_multi_env` |
+| `uvm_declare_p_sequencer` (multi vseqr) | `tb/env/axi4lite_multi_env_pkg.sv:axi4lite_interleave_vseq` |
+| Nested multi-env (`uvm_env` composition) | `tb/env/axi4lite_multi_env_pkg.sv:axi4lite_multi_env` |

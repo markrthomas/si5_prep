@@ -8,6 +8,7 @@ package axi4lite_test_pkg;
     import axi4lite_agent_pkg::*;
     import axi4lite_ral_pkg::*;
     import axi4lite_env_pkg::*;
+    import axi4lite_multi_env_pkg::*;
     import axi4lite_seq_lib_pkg::*;
 
     // ================================================================== //
@@ -592,6 +593,53 @@ package axi4lite_test_pkg;
 
             phase.drop_objection(this, "reset_test done");
         endtask
+    endclass
+
+    // ================================================================== //
+    // Multi-initiator test — §2.10                                        //
+    // Uses axi4lite_multi_env (two active + one passive agent, arbiter).  //
+    // Runs axi4lite_interleave_vseq: both masters drive 20 txns in       //
+    // parallel; arbiter serializes; passive monitor feeds scoreboard.     //
+    // Features: multiple agent instances, passive agent, multi-handle    //
+    //   virtual sequencer, uvm_barrier, separate cfg objects per agent.   //
+    // Requires tb_top_multi as the simulation top module.                //
+    // ================================================================== //
+    class axi4lite_multi_test extends uvm_test;
+        `uvm_component_utils(axi4lite_multi_test)
+
+        axi4lite_multi_env      env;
+        axi4lite_report_catcher catcher;
+
+        function new(string name, uvm_component parent);
+            super.new(name, parent);
+        endfunction
+
+        function void build_phase(uvm_phase phase);
+            super.build_phase(phase);
+            catcher = axi4lite_report_catcher::type_id::create("catcher");
+            uvm_report_cb::add(null, catcher);
+            env = axi4lite_multi_env::type_id::create("env", this);
+        endfunction
+
+        function void end_of_elaboration_phase(uvm_phase phase);
+            uvm_factory::get().print(1);
+        endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_interleave_vseq vseq;
+            phase.raise_objection(this, "multi_test started");
+
+            vseq          = axi4lite_interleave_vseq::type_id::create("vseq");
+            vseq.num_txns = 20;
+            vseq.start(env.vseqr);
+
+            phase.drop_objection(this, "multi_test done");
+        endtask
+
+        function void report_phase(uvm_phase phase);
+            `uvm_info("MULTI_TEST", $sformatf(
+                "Error catcher caught %0d errors", catcher.error_count), UVM_NONE)
+        endfunction
     endclass
 
 endpackage

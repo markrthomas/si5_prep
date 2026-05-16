@@ -34,7 +34,7 @@ SIM_VARS := TEST=$(TEST) SEED=$(SEED) WAVES=$(WAVES) N=$(N) TIMEOUT=$(TIMEOUT)
 
 .PHONY: all rtl_test rtl_check sim \
         regression rand_regress waves \
-        formal_check cov_report \
+        formal_check multi_test cov_report \
         clean help _no_rtl_tool
 
 # ── Default ─────────────────────────────────────────────────────────────────
@@ -74,6 +74,9 @@ rand_regress:
 waves:
 	$(MAKE) -C $(SIMDIR) waves $(SIM_VARS)
 
+multi_test:
+	$(MAKE) -C $(SIMDIR) multi_test $(SIM_VARS)
+
 cov_report:
 	$(MAKE) -C $(SIMDIR) cov_report $(SIM_VARS)
 
@@ -95,6 +98,7 @@ help:
 	@echo ""
 	@echo " UVM simulations (requires Xcelium / Questa / VCS license):"
 	@echo "   sim                Xcelium run (TEST=$(TEST)  SEED=$(SEED))"
+	@echo "   multi_test         §2.10 multi-initiator (arbiter + 2 agents)"
 	@echo "   regression         All 16 tests, one seed"
 	@echo "   rand_regress       rand_test across N seeds (default N=5)"
 	@echo "   waves              Xcelium with waveform dump"

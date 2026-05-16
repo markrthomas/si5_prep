@@ -73,7 +73,7 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
 .PHONY: all xcelium questa vcs \
         waves regression rand_regress \
         verilator_check iverilog_check iverilog_sim \
-        formal_check \
+        formal_check multi_test \
         cov_report clean help
 
 all: xcelium
@@ -167,6 +167,15 @@ iverilog_sim: iverilog_check
 
 rtl_check: verilator_check iverilog_sim
 
+# Multi-initiator test — separate top (tb_top_multi) + arbiter
+multi_test:
+	$(XRUN) $(XRUN_FLAGS) $(DPI_SRC) -f xrun_multi.f \
+	    -top tb_top_multi \
+	    +UVM_TESTNAME=axi4lite_multi_test \
+	    +UVM_VERBOSITY=UVM_MEDIUM \
+	    +TIMEOUT_NS=$(TIMEOUT) \
+	    -l multi_test_$(SEED).log
+
 # Lint formal props module (standalone, no UVM/clocking blocks)
 formal_check:
 	$(VERILATOR) $(VLT_FLAGS) ../rtl/axi4lite_slave.sv ../rtl/axi4lite_formal_props.sv
@@ -205,6 +214,7 @@ help:
 	@echo "   iverilog_sim     Compile + run smoke TB"
 	@echo "   rtl_check        Both verilator + iverilog"
 	@echo "   formal_check     Verilator lint of formal props module"
+	@echo "   multi_test       §2.10 multi-initiator (arbiter + 2 agents)"
 	@echo ""
 	@echo " Variables:"
 	@echo "   TEST=<classname>  UVM test (default: $(TEST))"
