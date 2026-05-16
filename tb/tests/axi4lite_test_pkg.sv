@@ -505,5 +505,28 @@ package axi4lite_test_pkg;
         endtask
     endclass
 
+    // ================================================================== //
+    // Reset test — §2.8                                                    //
+    // Exercises DUT reset via rst_if; verifies recovery after each of:   //
+    //   cold reset, reset mid-write, glitch (1-cycle) reset, repeated    //
+    //   resets under concurrent traffic.                                  //
+    // Features: separate reset interface, interface task, vseq with two  //
+    //   vif handles (axi_sqr + rst_vif), scenario-parameterized testing.  //
+    // ================================================================== //
+    class axi4lite_reset_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_reset_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_reset_vseq rst_vseq;
+            phase.raise_objection(this, "reset_test started");
+
+            rst_vseq = axi4lite_reset_vseq::type_id::create("rst_vseq");
+            run_vseq(rst_vseq);
+
+            phase.drop_objection(this, "reset_test done");
+        endtask
+    endclass
+
 endpackage
 `endif

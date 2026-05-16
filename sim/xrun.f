@@ -6,8 +6,9 @@
 ../rtl/axi4lite_slave.sv
 ../rtl/axi4lite_slave_sva.sv
 
-// Interface
+// Interfaces
 ../tb/interfaces/axi4lite_if.sv
+../tb/interfaces/rst_if.sv
 
 // UVM packages (dependency order)
 ../tb/cfg/axi4lite_cfg_pkg.sv

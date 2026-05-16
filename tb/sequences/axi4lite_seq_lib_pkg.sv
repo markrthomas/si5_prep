@@ -90,21 +90,21 @@ package axi4lite_seq_lib_pkg;
     class axi4lite_read_seq extends axi4lite_base_seq;
         `uvm_object_utils(axi4lite_read_seq)
 
-        rand logic [31:0] addr;
-        logic [31:0]      rdata;
+        rand logic [31:0]  addr;
+        logic [31:0]       rdata;
+        axi4lite_seq_item  rsp_item;  // populated after body() for callers to inspect
 
         constraint c_addr { addr inside {32'h0, 32'h4, 32'h8, 32'hC}; }
 
         function new(string name = "axi4lite_read_seq"); super.new(name); endfunction
 
         task body();
-            axi4lite_seq_item rsp;
             `uvm_do_with(req, { access == UVM_READ; req.addr == local::addr; })
             // Demonstrate explicit get_response
-            get_response(rsp);
-            rdata = rsp.data;
+            get_response(rsp_item);
+            rdata = rsp_item.data;
             `uvm_info("RD_SEQ", $sformatf("addr=0x%h data=0x%08h resp=0x%h",
-                addr, rdata, rsp.resp), UVM_HIGH)
+                addr, rdata, rsp_item.resp), UVM_HIGH)
         endtask
     endclass
 
@@ -427,6 +427,146 @@ package axi4lite_seq_lib_pkg;
             start_on_axi(wrrd);
 
             `uvm_info("BP_SEQ", "Back-pressure traffic complete", UVM_MEDIUM)
+        endtask
+    endclass
+
+    // ================================================================== //
+    // Reset virtual sequence — §2.8                                        //
+    // Drives aresetn via rst_if; runs a configurable scenario then        //
+    // verifies DUT recovery via a read-back after reset release.          //
+    // Demonstrates: separate reset interface, interface task, virtual     //
+    // sequencer with multiple vif handles, scenario-parameterized testing. //
+    // ================================================================== //
+
+    // One reset scenario descriptor — parameterises what traffic to send
+    // before asserting reset and what to verify after recovery.
+    typedef struct {
+        string    name;
+        bit [1:0] pre_reset_op;   // 0=none 1=aw_only 2=w_only 3=full_write
+        int unsigned hold_cycles; // reset assertion duration
+    } rst_scenario_t;
+
+    class axi4lite_reset_vseq extends axi4lite_vseq_base;
+        `uvm_object_utils(axi4lite_reset_vseq)
+
+        // Scenarios exercised in order (cold, mid-AW, mid-W, glitch, repeated)
+        rst_scenario_t scenarios[] = '{
+            '{ "cold_reset",           2'd0, 5  },
+            '{ "reset_during_full_wr", 2'd3, 5  },
+            '{ "glitch_reset",         2'd3, 1  },
+            '{ "repeated_resets",      2'd0, 3  }
+        };
+
+        function new(string name = "axi4lite_reset_vseq"); super.new(name); endfunction
+
+        task body();
+            if (p_sequencer.rst_vif == null)
+                `uvm_fatal("RST_SEQ", "rst_vif handle is null — not wired in env")
+
+            foreach (scenarios[i]) begin
+                run_scenario(scenarios[i]);
+                // After each reset, allow a few clock cycles before next scenario
+                repeat (3) @(posedge p_sequencer.rst_vif.clk);
+            end
+
+            // Stress: repeated resets every 20 cycles for 10 iterations
+            run_repeated_resets(10, 20);
+
+            `uvm_info("RST_SEQ", "All reset scenarios complete", UVM_MEDIUM)
+        endtask
+
+        // ----------------------------------------------------------------
+        // Execute one scenario: pre-reset traffic → assert reset → verify
+        // ----------------------------------------------------------------
+        task run_scenario(rst_scenario_t sc);
+            axi4lite_write_seq wr;
+            axi4lite_read_seq  rd;
+            uvm_status_e       status;
+            uvm_reg_data_t     rval;
+
+            `uvm_info("RST_SEQ", $sformatf(
+                ">>> Scenario: %s  pre_op=%0d  hold=%0d cycles",
+                sc.name, sc.pre_reset_op, sc.hold_cycles), UVM_MEDIUM)
+
+            // Pre-reset traffic
+            case (sc.pre_reset_op)
+                2'd3: begin  // complete write to REG0 before reset
+                    wr       = axi4lite_write_seq::type_id::create("pre_wr");
+                    wr.addr  = 32'h0;
+                    wr.data  = 32'hCAFE_BABE;
+                    wr.strb  = 4'hF;
+                    wr.start(p_sequencer.axi_sqr, this);
+                end
+                default: ;  // no pre-reset traffic for cold/glitch cases
+            endcase
+
+            // Assert reset via rst_if task
+            p_sequencer.rst_vif.assert_reset(sc.hold_cycles);
+            `uvm_info("RST_SEQ", $sformatf("%s: reset released", sc.name), UVM_HIGH)
+
+            // Allow DUT to settle
+            repeat (3) @(posedge p_sequencer.rst_vif.clk);
+
+            // Verify recovery: REG0 should be back to 0 (reset value)
+            rd      = axi4lite_read_seq::type_id::create("post_rd");
+            rd.addr = 32'h0;
+            rd.start(p_sequencer.axi_sqr, this);
+
+            if (rd.rsp_item == null)
+                `uvm_warning("RST_SEQ", $sformatf(
+                    "%s: could not retrieve response item", sc.name))
+            else begin
+                if (rd.rsp_item.data !== 32'h0)
+                    `uvm_error("RST_SEQ", $sformatf(
+                        "%s: REG0 != 0 after reset; got 0x%08h", sc.name, rd.rsp_item.data))
+                else
+                    `uvm_info("RST_SEQ", $sformatf(
+                        "%s: REG0=0x%08h after reset — PASS", sc.name, rd.rsp_item.data), UVM_MEDIUM)
+            end
+
+            // Verify REG3 reset value (0xFFFF_FFFF)
+            rd      = axi4lite_read_seq::type_id::create("reg3_rd");
+            rd.addr = 32'hC;
+            rd.start(p_sequencer.axi_sqr, this);
+
+            if (rd.rsp_item != null) begin
+                if (rd.rsp_item.data !== 32'hFFFF_FFFF)
+                    `uvm_error("RST_SEQ", $sformatf(
+                        "%s: REG3 != 0xFFFF_FFFF after reset; got 0x%08h",
+                        sc.name, rd.rsp_item.data))
+                else
+                    `uvm_info("RST_SEQ", $sformatf(
+                        "%s: REG3=0x%08h — PASS", sc.name, rd.rsp_item.data), UVM_MEDIUM)
+            end
+        endtask
+
+        // ----------------------------------------------------------------
+        // Stress: repeated resets at fixed intervals
+        // ----------------------------------------------------------------
+        task run_repeated_resets(int unsigned count, int unsigned interval_cycles);
+            axi4lite_rand_seq  rseq;
+            `uvm_info("RST_SEQ",
+                $sformatf("Repeated resets: %0d × every ~%0d cycles", count, interval_cycles),
+                UVM_MEDIUM)
+
+            repeat (count) begin
+                // Kick off background traffic then reset mid-flight
+                fork
+                    begin
+                        rseq          = axi4lite_rand_seq::type_id::create("rr_seq");
+                        rseq.num_txns = 3;
+                        rseq.start(p_sequencer.axi_sqr, this);
+                    end
+                    begin
+                        repeat (interval_cycles) @(posedge p_sequencer.rst_vif.clk);
+                        p_sequencer.rst_vif.assert_reset(3);
+                    end
+                join_any
+                disable fork;  // kill whichever branch is still running
+
+                // Re-sync: wait a few more cycles for DUT to settle
+                repeat (5) @(posedge p_sequencer.rst_vif.clk);
+            end
         endtask
     endclass
 

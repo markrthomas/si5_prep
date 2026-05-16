@@ -670,7 +670,7 @@ difference between simulation assertions and formal properties.
 
 ---
 
-### 2.8 Reset Verification  *(P2 — 0.5 days)*
+### 2.8 Reset Verification  *(P2 — 0.5 days)*  ✓ DONE
 
 **Files to create:** `tb/sequences/axi4lite_corner_seqs_pkg.sv` (continued)
 

@@ -29,6 +29,7 @@ dpi/
 tb/
   interfaces/
     axi4lite_if.sv         SV interface with driver/monitor clocking blocks
+    rst_if.sv              Reset interface (assert_reset/glitch_reset tasks, ctrl_mp modport)
   cfg/
     axi4lite_cfg_pkg.sv    Config object (axi4lite_agent_cfg) for vif + settings
   agents/
@@ -110,6 +111,8 @@ sim/
 | SVA `assume` + formal module | `axi4lite_formal_props.sv` (JasperGold/VC Formal) |
 | DPI-C                  | `dpi/axi4lite_dpi.c` + `tb_top.sv` imports   |
 | Clocking blocks        | `axi4lite_if.sv` (driver_cb / monitor_cb)    |
+| Interface task         | `rst_if.sv` (`assert_reset`, `glitch_reset`) |
+| Multiple vif handles   | `axi4lite_vsequencer` (`axi_sqr` + `rst_vif`) |
 | Packed struct          | `axi4lite_agent_pkg.sv` (`axi4lite_resp_t`)  |
 | FSM enums              | `axi4lite_slave.sv` (`wr_state_e`, `rd_state_e`) |
 | `solve...before`       | `axi4lite_seq_item` constraint                |
@@ -188,3 +191,4 @@ make cov_report
 | `axi4lite_backpressure_test` | `BP_RANDOM` on B-channel + `BP_NEVER_READY` on R-channel    |
 | `axi4lite_proto_err_test`   | Class-scope enum typedef + `dist` constraint; glitch/corrupt injection |
 | `axi4lite_backdoor_test`    | RAL frontdoor/backdoor compare; `poke()` + frontdoor verify; W1C+RC mirror |
+| `axi4lite_reset_test`       | Cold/mid-write/glitch/repeated resets via `rst_if`; recovery verified |

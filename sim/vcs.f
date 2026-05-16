@@ -4,6 +4,7 @@
 ../rtl/axi4lite_slave.sv
 ../rtl/axi4lite_slave_sva.sv
 ../tb/interfaces/axi4lite_if.sv
+../tb/interfaces/rst_if.sv
 ../tb/cfg/axi4lite_cfg_pkg.sv
 ../tb/agents/axi4lite_agent_pkg.sv
 ../tb/ral/axi4lite_ral_pkg.sv

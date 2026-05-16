@@ -58,6 +58,7 @@ and the specific SV/UVM features each piece demonstrates.
     - 11.12 [Virtual Sequence Base](#1112-virtual-sequence-base--axi4lite_vseq_base)
     - 11.13 [Stress Virtual Sequence](#1113-stress-virtual-sequence--axi4lite_stress_vseq)
     - 11.14 [Back-Pressure Virtual Sequence](#1114-back-pressure-virtual-sequence--axi4lite_bp_seq)
+    - 11.15 [Reset Virtual Sequence](#1115-reset-virtual-sequence--axi4lite_reset_vseq)
 12. [Test Package — `axi4lite_test_pkg`](#12-test-package--axi4lite_test_pkg)
 13. [TB Top — `tb_top`](#13-tb-top--tb_top)
 14. [DPI-C Golden Model — `axi4lite_dpi.c`](#14-dpi-c-golden-model--axi4lite_dpic)
@@ -222,6 +223,31 @@ monitor input in zero-time.
 **Why modports?** They enforce directional discipline at the type level. A
 driver holding `driver_mp` cannot accidentally read `rdata` outside its
 clocking block, and the compiler enforces this.
+
+### Reset interface — `rst_if`
+
+**File:** `tb/interfaces/rst_if.sv`
+
+A separate interface dedicated to reset control, demonstrating that reset is
+its own verification concern independent of the AXI data interface.
+
+```systemverilog
+interface rst_if(input logic clk);
+    logic aresetn;
+    task assert_reset(int unsigned cycles = 5);  // synchronous reset for N cycles
+    task glitch_reset();                         // single-cycle reset pulse
+    modport ctrl_mp(output aresetn, import assert_reset, import glitch_reset);
+endinterface
+```
+
+`aresetn` is driven by `rst_if_inst` in `tb_top` and connected to the DUT via
+`assign aresetn = rst_if_inst.aresetn`. The `ctrl_mp` modport is published via
+`config_db` and picked up in `axi4lite_env.connect_phase` where it is wired to
+`vseqr.rst_vif`.
+
+The virtual sequencer now holds two handles: `axi_sqr` (the AXI agent
+sequencer) and `rst_vif` (the reset interface modport). Reset virtual sequences
+access both via `p_sequencer`.
 
 ---
 
@@ -1600,6 +1626,43 @@ to the cfg set for `"env.agent"`. This demonstrates that config_db is accessible
 from any component in the hierarchy, including virtual sequences, given the right
 context handle.
 
+### 11.15 Reset Virtual Sequence — `axi4lite_reset_vseq`
+
+`extends axi4lite_vseq_base`
+
+A virtual sequence (§2.8) that drives `aresetn` via `p_sequencer.rst_vif` and
+verifies DUT recovery after each scenario. It demonstrates the virtual sequencer
+holding **two** virtual interface handles: `axi_sqr` (AXI traffic) and `rst_vif`
+(reset control).
+
+#### Reset scenarios
+
+| Scenario | `pre_reset_op` | `hold_cycles` | Verifies |
+|---|---|---|---|
+| `cold_reset` | none | 5 | All registers at reset values |
+| `reset_during_full_wr` | full write to REG0 | 5 | REG0 reset to 0 after reset |
+| `glitch_reset` | full write to REG0 | 1 | Single-cycle reset still takes effect |
+| `repeated_resets` | none | 3 | 10× repeated resets at 20-cycle intervals |
+
+After each scenario the sequence reads REG0 (expects `0`) and REG3 (expects
+`0xFFFF_FFFF`) to confirm the DUT returned to reset state.
+
+#### Repeated-reset stress
+
+```systemverilog
+fork
+    begin rseq.start(p_sequencer.axi_sqr, this); end  // 3 random txns
+    begin
+        repeat (interval_cycles) @(posedge p_sequencer.rst_vif.clk);
+        p_sequencer.rst_vif.assert_reset(3);
+    end
+join_any
+disable fork;  // kill whichever branch is still running
+```
+
+The `join_any` + `disable fork` pattern ensures the main sequence always makes
+progress even if the AXI traffic blocks on a reset-induced stall.
+
 ---
 
 ## 12. Test Package — `axi4lite_test_pkg`
@@ -1669,6 +1732,7 @@ Reports the number of errors caught by `axi4lite_report_catcher`.
 | `axi4lite_backpressure_test` | `axi4lite_bp_seq` (40 txns) | Sets `BP_RANDOM` on B-channel, `BP_NEVER_READY` on R-channel in `build_phase`; `handle_b/r_channel` tasks apply stall policy |
 | `axi4lite_proto_err_test` | `axi4lite_rand_seq(40)` | Registers `axi4lite_proto_err_cbs`; 30% glitch + 10% strb-corrupt injection; demonstrates class-scope enum typedef and `dist` constraint |
 | `axi4lite_backdoor_test` | `axi4lite_backdoor_seq`, inline RAL ops | Frontdoor→backdoor compare; `poke()` verify; REG3 W1C+RC `post_read` mirror check |
+| `axi4lite_reset_test` | `axi4lite_reset_vseq` | cold/mid-write/glitch/repeated reset scenarios via `rst_if.assert_reset()`; REG0/REG3 recovery verification |
 
 #### `axi4lite_ral_test` — built-in sequence detail
 
@@ -2068,6 +2132,10 @@ Where to find each feature in the current codebase:
 | Class-scope enum typedef (`proto_err_e`) | `tb/env/axi4lite_env_pkg.sv:axi4lite_proto_err_cbs` |
 | `dist` constraint on enum field | `tb/env/axi4lite_env_pkg.sv:axi4lite_proto_err_cbs.c_err_dist` |
 | Back-pressure state machine tasks | `tb/agents/axi4lite_agent_pkg.sv:handle_b_channel, handle_r_channel` |
+| Interface task | `tb/interfaces/rst_if.sv:assert_reset, glitch_reset` |
+| Interface `modport` with task import | `tb/interfaces/rst_if.sv:ctrl_mp` |
+| Multiple `virtual` vif handles in vseqr | `tb/env/axi4lite_env_pkg.sv:axi4lite_vsequencer` |
+| Scenario-parameterized testing (`struct`) | `tb/sequences/axi4lite_seq_lib_pkg.sv:axi4lite_reset_vseq` |
 
 ### UVM
 

@@ -22,8 +22,10 @@ module tb_top;
     // ------------------------------------------------------------------ //
     // Clock & reset                                                        //
     // ------------------------------------------------------------------ //
-    logic aclk    = 0;
-    logic aresetn = 0;
+    logic aclk = 0;
+
+    // aresetn is driven by rst_if_inst.aresetn (assigned below after interface decl)
+    logic aresetn;
 
     always #5 aclk = ~aclk;    // 100 MHz
 
@@ -32,17 +34,21 @@ module tb_top;
         rst_cycles = 5;
         if ($value$plusargs("RST_CYCLES=%d", rst_cycles))
             $display("[TB] RST_CYCLES = %0d", rst_cycles);
-        aresetn = 0;
+        rst_if_inst.aresetn = 1'b0;
         repeat (rst_cycles) @(posedge aclk);
         @(negedge aclk);
-        aresetn = 1;
+        rst_if_inst.aresetn = 1'b1;
         dpi_reg_reset();  // sync DPI shadow with HW reset
     end
 
     // ------------------------------------------------------------------ //
-    // Interface                                                            //
+    // Interfaces                                                           //
     // ------------------------------------------------------------------ //
     axi4lite_if #(.ADDR_W(32), .DATA_W(32)) axi_if (.aclk(aclk), .aresetn(aresetn));
+    rst_if rst_if_inst (.clk(aclk));
+
+    // rst_if drives aresetn; initial block seeds the default deasserted state
+    assign aresetn = rst_if_inst.aresetn;
 
     // ------------------------------------------------------------------ //
     // DUT                                                                  //
@@ -90,6 +96,8 @@ module tb_top;
             null, "uvm_test_top", "drv_vif", axi_if.driver_mp);
         uvm_config_db #(virtual axi4lite_if.monitor_mp)::set(
             null, "uvm_test_top", "mon_vif", axi_if.monitor_mp);
+        uvm_config_db #(virtual rst_if.ctrl_mp)::set(
+            null, "uvm_test_top", "rst_vif", rst_if_inst.ctrl_mp);
 
         run_test();
     end

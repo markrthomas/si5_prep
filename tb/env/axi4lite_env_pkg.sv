@@ -125,12 +125,14 @@ package axi4lite_env_pkg;
     endclass
 
     // ================================================================== //
-    // Virtual sequencer — holds handles to real sequencers                //
+    // Virtual sequencer — holds handles to real sequencers + reset vif   //
     // ================================================================== //
     class axi4lite_vsequencer extends uvm_sequencer;
         `uvm_component_utils(axi4lite_vsequencer)
         // Handle to the AXI4-Lite agent sequencer (set in env connect_phase)
         uvm_sequencer #(axi4lite_seq_item) axi_sqr;
+        // §2.8: reset interface — allows virtual sequences to drive aresetn
+        virtual rst_if.ctrl_mp rst_vif;
 
         function new(string name, uvm_component parent);
             super.new(name, parent);
@@ -346,8 +348,11 @@ package axi4lite_env_pkg;
             // Monitor → RAL predictor (keeps mirror values current)
             agent.ap.connect(predictor.bus_in);
 
-            // Wire virtual sequencer to real sequencer
+            // Wire virtual sequencer to real sequencer and reset interface
             vseqr.axi_sqr = agent.sqr;
+            if (!uvm_config_db #(virtual rst_if.ctrl_mp)::get(
+                    this, "", "rst_vif", vseqr.rst_vif))
+                `uvm_warning("ENV", "rst_vif not found in config_db — reset sequences unavailable")
         endfunction
 
         function void start_of_simulation_phase(uvm_phase phase);
