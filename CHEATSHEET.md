@@ -161,6 +161,45 @@ Organized by likely interview question angle.
 
 ---
 
+## "What are the three forms of zero-delay / end-of-sim assertions?"
+
+Three distinct `assert` forms, each evaluated in a different SV scheduler region.
+
+| Form | Syntax | When it fires | File / location |
+|---|---|---|---|
+| Immediate | `assert (expr)` | Active region at the procedural evaluation point — no scheduling delay | `tb/agents/axi4lite_agent_pkg.sv:collect_writes,collect_reads` |
+| Deferred immediate | `assert #0 (expr)` | NBA (Non-Blocking Assignment) region at the end of the current time step — after all Active/Re-Active updates settle | `tb/env/axi4lite_sb_pkg.sv:check_pair` |
+| End-of-simulation | `assert final (expr)` | Observed region after the very last time step — no more simulation can happen | `tb/top/tb_top.sv:final` |
+
+**Why three forms instead of one?**
+
+- **Immediate** is used in the monitor to catch protocol violations (mis-aligned address, illegal response code, zero wstrb) at the cycle they occur — the waveform timestamp matches exactly.
+- **Deferred** (`#0`) is used in `check_pair()` for the queue-ordering sanity check — the expression reads class-object fields that could theoretically be written by another process in the same time step; `#0` guarantees a stable read after all Active updates.
+- **`assert final`** is used at simulation end to catch forgotten in-flight transactions — any `xvalid` still high when the test calls `$finish` means a channel was started but never completed.
+
+**In-code summary:**
+```systemverilog
+// 1. Immediate — fires right here, right now
+assert (vif.monitor_cb.awaddr[1:0] == 2'b00)
+    else `uvm_error("MON", "AW addr not word-aligned")
+
+// 2. Deferred immediate — evaluates after all Active-region writes settle
+assert #0 (act.access === exp.access && act.addr === exp.addr)
+    else `uvm_error("CHK", "Queue pairing error")
+
+// 3. End-of-simulation — fires once, after $finish, in Observed region
+final begin
+    assert final (!axi_if.awvalid) else $error("awvalid still high at end of sim");
+end
+```
+
+**Interviewer follow-up gotchas:**
+- `assert #0` is NOT allowed in a pure `function` body unless that function is called from a procedural context (task / initial / always). In this TB `check_pair()` is a function called from `run_phase` — that qualifies.
+- `assert final` inside a `final` block is legal and idiomatic; a plain `assert` inside `final` would also work since `final` runs at simulation end anyway — but naming it `assert final` documents intent.
+- An immediate `assert` in an `always_comb` is re-evaluated every time inputs change; an `assert #0` there waits for the end of the entire delta cycle — useful for multi-driver nets where intermediate glitches would cause false fires.
+
+---
+
 ## Things to say up front about what this can't run without
 
 - **Xcelium / Questa / VCS license** — all UVM tests require one; RTL-only checks (`make rtl_test`) need only Verilator or iverilog

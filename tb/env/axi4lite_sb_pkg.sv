@@ -183,11 +183,14 @@ package axi4lite_sb_pkg;
             bit  pass = 1;
             string key;
 
-            // Sanity check: queue ordering guarantee (same access + address)
-            if (act.access !== exp.access || act.addr !== exp.addr) begin
-                `uvm_error("CHK", $sformatf(
-                    "Queue pairing error — act=(%s 0x%08h) exp=(%s 0x%08h)",
+            // Sanity check: queue ordering guarantee (same access + address).
+            // assert #0 (deferred immediate) evaluates in the NBA region at the
+            // end of the current time step — after all Active/Re-Active updates.
+            assert #0 (act.access === exp.access && act.addr === exp.addr)
+                else `uvm_error("CHK", $sformatf(
+                    "assert #0: Queue pairing error — act=(%s 0x%08h) exp=(%s 0x%08h)",
                     act.access.name(), act.addr, exp.access.name(), exp.addr))
+            if (act.access !== exp.access || act.addr !== exp.addr) begin
                 fail_count++;
                 return;
             end

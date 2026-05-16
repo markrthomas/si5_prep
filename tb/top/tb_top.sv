@@ -129,4 +129,22 @@ module tb_top;
         `uvm_fatal("TIMEOUT", $sformatf("Simulation exceeded %0d ns", timeout_ns))
     end
 
+    // ------------------------------------------------------------------ //
+    // End-of-simulation drain check — 'assert final' form                 //
+    // Fires in the Observed region after all time steps have completed.   //
+    // A high valid at sim-end means a transaction was never completed.    //
+    // ------------------------------------------------------------------ //
+    final begin
+        assert final (!axi_if.awvalid)
+            else $error("[TB] assert final: awvalid asserted at end of simulation");
+        assert final (!axi_if.wvalid)
+            else $error("[TB] assert final: wvalid asserted at end of simulation");
+        assert final (!axi_if.bvalid)
+            else $error("[TB] assert final: bvalid asserted at end of simulation");
+        assert final (!axi_if.arvalid)
+            else $error("[TB] assert final: arvalid asserted at end of simulation");
+        assert final (!axi_if.rvalid)
+            else $error("[TB] assert final: rvalid asserted at end of simulation");
+    end
+
 endmodule
