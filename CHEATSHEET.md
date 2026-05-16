@@ -146,6 +146,21 @@ Organized by likely interview question angle.
 
 ---
 
+## "What's `randc`, `mailbox`, `pure virtual`?"
+
+| Keyword | File | One sentence |
+|---|---|---|
+| `randc` | `tb/sequences/axi4lite_seq_lib_pkg.sv:axi4lite_strb_cycler` | Unlike `rand` (may repeat), `randc` cycles through all values in the domain before repeating — `strb_cycler.randomize()` called 15 times gives all 15 non-zero byte-lane patterns |
+| `mailbox #(T)` | `tb/agents/axi4lite_agent_pkg.sv:axi4lite_monitor` | Typed built-in FIFO channel; `collect_writes()` puts completed items; `publish_writes()` gets and fans out — decouples collection timing from scoreboard fan-out |
+| `virtual class` | `tb/agents/axi4lite_agent_pkg.sv:axi4lite_drv_cbs` | Abstract class that cannot be instantiated; forces every concrete callback to implement `cbs_kind()` via `pure virtual function` |
+| `pure virtual` | `tb/agents/axi4lite_agent_pkg.sv:axi4lite_drv_cbs` | Omits a body — derived class MUST override or it is also abstract; `axi4lite_err_inject_cbs` and `axi4lite_proto_err_cbs` both implement it |
+| `$rose` / `$fell` / `$past` | `rtl/axi4lite_slave_sva.sv` | Temporal sample functions; `$rose(awvalid)` detects first assertion; `$fell(aresetn)` catches reset falling edge; `$past(wr_state)` looks back one cycle at FSM state |
+| `[*N]` consecutive repetition | `rtl/axi4lite_slave_sva.sv:s_bvalid_held_until_bready` | `bvalid [*1:TIMEOUT] ##0 (bvalid&&bready)` — bvalid true for 1..N consecutive cycles ending when bready fires |
+| `[->N]` goto repetition | `rtl/axi4lite_slave_sva.sv:s_w_after_aw` | `(wvalid&&wready)[->1]` — matches the first occurrence of W handshake (non-consecutive; skips cycles where the condition is false) |
+| `[=N]` non-consecutive | `rtl/axi4lite_slave_sva.sv:COV_BPRESSURE_1` | `bready_low[=1]` — bready de-asserted exactly once in the window; unlike `[->]` the sequence does not end at the match point; requires Xcelium/VCS/Questa (not Verilator) |
+
+---
+
 ## Things to say up front about what this can't run without
 
 - **Xcelium / Questa / VCS license** — all UVM tests require one; RTL-only checks (`make rtl_test`) need only Verilator or iverilog

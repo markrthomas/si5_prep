@@ -191,6 +191,64 @@ module axi4lite_slave_sva #(
     endproperty
 
     // ------------------------------------------------------------------
+    // Sequence repetition operators: [*], [->], [=]  (T1 gap fill)
+    // ------------------------------------------------------------------
+
+    // [*1:TIMEOUT] consecutive repetition:
+    // bvalid held for 1 to TIMEOUT consecutive cycles until bready fires.
+    // ([*1:$] unbounded form is IEEE-valid but not supported by Verilator lint.)
+    sequence s_bvalid_held_until_bready;
+        bvalid [*1:TIMEOUT] ##0 (bvalid && bready);
+    endsequence
+
+    // [->1] goto (non-consecutive) repetition:
+    // After AW handshake, the W handshake must occur exactly once.
+    // [->1] matches the first occurrence of the pattern; it may skip
+    // cycles where the condition is false (unlike [*] which requires
+    // consecutive true cycles).
+    sequence s_w_after_aw;
+        (awvalid && awready) ##1 (wvalid && wready)[->1];
+    endsequence
+
+    // Properties that use the named sequences
+    property p_bvalid_held;
+        @(posedge aclk) disable iff (rst)
+        bvalid |-> s_bvalid_held_until_bready;
+    endproperty
+
+    property p_w_follows_aw;
+        @(posedge aclk) disable iff (rst)
+        (awvalid && awready) |-> s_w_after_aw;
+    endproperty
+
+    // ------------------------------------------------------------------
+    // Temporal sample functions: $rose, $fell, $past  (T1 gap fill)
+    // ------------------------------------------------------------------
+
+    // $rose: awaddr must not be X/Z on the very first cycle awvalid asserts.
+    // ($stable already covers subsequent cycles; $rose targets the rising edge.)
+    property p_awaddr_known_on_rise;
+        @(posedge aclk) disable iff (rst)
+        $rose(awvalid) |-> !$isunknown(awaddr);
+    endproperty
+
+    // $fell: after reset is applied (aresetn falls), response valids must be
+    // de-asserted the following cycle.  No 'disable iff' — this is about reset.
+    property p_reset_clears_outputs;
+        @(posedge aclk)
+        $fell(aresetn) |=> (!bvalid && !rvalid);
+    endproperty
+
+    // $past: when B handshake fires on a cycle where bvalid was already held
+    // ($past(bvalid)=1), wr_state one cycle ago must have been WS_RESP.
+    // Guards with $past(bvalid) to skip the edge case where bready was already
+    // high on the first cycle bvalid asserted.
+    property p_b_hs_from_resp_state;
+        @(posedge aclk) disable iff (rst)
+        (bvalid && bready && $past(bvalid)) |-> ($past(wr_state) == WS_RESP);
+    endproperty
+
+    // ------------------------------------------------------------------
     // SLVERR only on out-of-range addresses
     // ------------------------------------------------------------------
     property p_okay_on_valid_wr_addr;
@@ -237,6 +295,13 @@ module axi4lite_slave_sva #(
     WR_PERF_BOUND:     assert property (p_write_perf_bound)  else $error("[SVA] write response exceeded PERF_BOUND cycles");
     RD_PERF_BOUND:     assert property (p_read_perf_bound)   else $error("[SVA] read response exceeded PERF_BOUND cycles");
 
+    // Sequence repetition + temporal function assertions
+    BV_HELD:       assert property (p_bvalid_held)           else $error("[SVA] bvalid dropped before bready ([*] seq)");
+    W_FOLLOWS_AW:  assert property (p_w_follows_aw)          else $error("[SVA] W handshake not seen after AW ([->] seq)");
+    AW_KNOWN:      assert property (p_awaddr_known_on_rise)  else $error("[SVA] awaddr unknown on $rose(awvalid)");
+    RST_CLR:       assert property (p_reset_clears_outputs)  else $error("[SVA] bvalid/rvalid not cleared after $fell(aresetn)");
+    B_RESP_STATE:  assert property (p_b_hs_from_resp_state)  else $error("[SVA] $past(wr_state) != WS_RESP before B handshake");
+
     // ------------------------------------------------------------------
     // Cover points — ensures assertions are reachable
     // ------------------------------------------------------------------
@@ -252,5 +317,18 @@ module axi4lite_slave_sva #(
     COV_WS_W:         cover property (@(posedge aclk) disable iff (rst) wr_state == WS_W);
     COV_WS_RESP:      cover property (@(posedge aclk) disable iff (rst) wr_state == WS_RESP);
     COV_RS_DATA:      cover property (@(posedge aclk) disable iff (rst) rd_state == RS_DATA);
+
+    // [=1] non-consecutive repetition cover:
+    // Back-pressure scenario where bready was deasserted exactly once
+    // during a B-channel transaction before the final handshake.
+    // [=N] differs from [->N]: [->N] ends on the Nth match; [=N] requires
+    // exactly N matches in the window but the sequence continues past them.
+    // Guarded: Verilator lint does not support [=] or negation inside repetition.
+`ifndef VERILATOR
+    wire bready_low = ~bready;
+    COV_BPRESSURE_1:  cover property (
+        @(posedge aclk) disable iff (rst)
+        bvalid ##1 bready_low[=1] ##0 (bvalid && bready));
+`endif
 
 endmodule

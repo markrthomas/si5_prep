@@ -155,18 +155,31 @@ package axi4lite_seq_lib_pkg;
 
     // ================================================================== //
     // Byte-lane stress sequence — exercises all strb combinations          //
+    // Uses 'randc' to cycle through all 15 non-zero strobe patterns        //
+    // without repetition before any value can reappear.                    //
     // ================================================================== //
+    // Package-scope helper: randc field cycles through all values before
+    // any can repeat — contrast with 'rand' which may produce duplicates.
+    class axi4lite_strb_cycler extends uvm_object;
+        `uvm_object_utils(axi4lite_strb_cycler)
+        randc bit [3:0] strb;
+        constraint c_nonzero { strb != 4'h0; }
+        function new(string name = "axi4lite_strb_cycler"); super.new(name); endfunction
+    endclass
+
     class axi4lite_strb_seq extends axi4lite_base_seq;
         `uvm_object_utils(axi4lite_strb_seq)
         function new(string name = "axi4lite_strb_seq"); super.new(name); endfunction
 
         task body();
-            logic [3:0] strb_vals[$] = '{4'h1, 4'h2, 4'h4, 4'h8,
-                                         4'h3, 4'h5, 4'hA, 4'hF};
+            axi4lite_strb_cycler cycler;
             logic [31:0] rval;
-            // Demonstrate queue iteration
-            foreach (strb_vals[i]) begin
-                write_reg(32'h0, $urandom(), strb_vals[i]);
+            cycler = axi4lite_strb_cycler::type_id::create("cycler");
+            // randc guarantees all 15 non-zero 4-bit values appear exactly
+            // once before any repeats — no manual queue or tracking needed
+            repeat (15) begin
+                void'(cycler.randomize());
+                write_reg(32'h0, $urandom(), cycler.strb);
             end
             read_reg(32'h0, rval);
         endtask

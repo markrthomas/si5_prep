@@ -94,13 +94,17 @@ package axi4lite_agent_pkg;
     endclass
 
     // ================================================================== //
-    // Callback base class — virtual tasks are overridden by concrete cbs  //
+    // Callback base class — 'virtual class' with 'pure virtual' method   //
+    // forces all concrete callbacks to identify themselves via cbs_kind() //
     // ================================================================== //
-    class axi4lite_drv_cbs extends uvm_callback;
+    virtual class axi4lite_drv_cbs extends uvm_callback;
         `uvm_object_utils(axi4lite_drv_cbs)
         function new(string name = "axi4lite_drv_cbs"); super.new(name); endfunction
 
-        // Override in derived classes to inject delays, corrupt data, etc.
+        // Concrete callbacks MUST implement this — demonstrates pure virtual
+        pure virtual function string cbs_kind();
+
+        // Optional hooks with empty defaults
         virtual task pre_drive(axi4lite_seq_item item);  endtask
         virtual task post_drive(axi4lite_seq_item item); endtask
     endclass
@@ -304,6 +308,12 @@ package axi4lite_agent_pkg;
         virtual axi4lite_if.monitor_mp  vif;
         uvm_analysis_port #(axi4lite_seq_item) ap;
 
+        // Typed mailboxes — producer/consumer decoupling between the
+        // collection tasks (collect_writes/reads) and the publish tasks.
+        // 'mailbox #(T)' is a built-in SV parameterised class; new(0) = unbounded.
+        mailbox #(axi4lite_seq_item) wr_mbx;
+        mailbox #(axi4lite_seq_item) rd_mbx;
+
         // Must match tb_top clock: always #5 → 10 ns period; timescale 1ns/1ps
         localparam real CLK_PERIOD_NS = 10.0;
 
@@ -313,7 +323,9 @@ package axi4lite_agent_pkg;
 
         function void build_phase(uvm_phase phase);
             super.build_phase(phase);
-            ap = new("ap", this);
+            ap     = new("ap", this);
+            wr_mbx = new(0);   // unbounded typed mailbox
+            rd_mbx = new(0);
             if (!uvm_config_db #(axi4lite_agent_cfg)::get(this, "", "cfg", cfg))
                 `uvm_fatal("CFG", "axi4lite_monitor: cfg not found")
             cfg.check_cfg(get_full_name());
@@ -321,72 +333,79 @@ package axi4lite_agent_pkg;
         endfunction
 
         task run_phase(uvm_phase phase);
-            // fork-join so both channels are monitored independently
+            // Four concurrent threads: collect and publish are decoupled via mailbox.
+            // collect_* tasks put completed items into the mailbox;
+            // publish_* tasks get items and fan them out to analysis ports + events.
             fork
-                monitor_writes();
-                monitor_reads();
+                collect_writes();
+                collect_reads();
+                publish_writes();
+                publish_reads();
             join
         endtask
 
-        task monitor_writes();
+        // Collect: sample AW → W → B, open/close waveform stream, put to mailbox
+        task collect_writes();
             axi4lite_seq_item item;
             real aw_time_ns;
             forever begin
-                // AW handshake — start of write transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.awvalid && vif.monitor_cb.awready));
                 item                = axi4lite_seq_item::type_id::create("mon_wr");
                 item.access         = UVM_WRITE;
                 item.addr           = vif.monitor_cb.awaddr;
-                item.start_time_ps  = longint'($realtime * 1000.0);  // ns → ps
+                item.start_time_ps  = longint'($realtime * 1000.0);
                 aw_time_ns          = $realtime;
-
-                // §2.9: open a waveform transaction stream for SimVision / DVE
                 void'(begin_tr(item, "AXI4L_WRITE"));
 
-                // W handshake — capture data and cycle gap from AW
                 @(vif.monitor_cb iff (vif.monitor_cb.wvalid && vif.monitor_cb.wready));
                 item.data           = vif.monitor_cb.wdata;
                 item.strb           = vif.monitor_cb.wstrb;
                 item.aw_to_w_cycles = int'(($realtime - aw_time_ns) / CLK_PERIOD_NS + 0.5);
 
-                // B handshake — end of write transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.bvalid && vif.monitor_cb.bready));
                 item.resp           = vif.monitor_cb.bresp;
                 item.end_time_ps    = longint'($realtime * 1000.0);
-
-                // §2.9: close the waveform stream and fan out to analysis ports
                 end_tr(item);
-                ap.write(item);
 
-                // §2.9: notify any waiter via the global event pool
+                wr_mbx.put(item);  // hand off to publisher; mailbox.put() blocks if full
+            end
+        endtask
+
+        // Publish: get from mailbox, fan out to analysis port + global event
+        task publish_writes();
+            axi4lite_seq_item item;
+            forever begin
+                wr_mbx.get(item);  // blocks until collect_writes puts an item
+                ap.write(item);
                 uvm_event_pool::get_global("axi4l_write_done").trigger(item);
             end
         endtask
 
-        task monitor_reads();
+        task collect_reads();
             axi4lite_seq_item item;
             forever begin
-                // AR handshake — start of read transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.arvalid && vif.monitor_cb.arready));
                 item               = axi4lite_seq_item::type_id::create("mon_rd");
                 item.access        = UVM_READ;
                 item.addr          = vif.monitor_cb.araddr;
                 item.start_time_ps = longint'($realtime * 1000.0);
-
-                // §2.9: open waveform stream
                 void'(begin_tr(item, "AXI4L_READ"));
 
-                // R handshake — end of read transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.rvalid && vif.monitor_cb.rready));
                 item.data          = vif.monitor_cb.rdata;
                 item.resp          = vif.monitor_cb.rresp;
                 item.end_time_ps   = longint'($realtime * 1000.0);
-
-                // §2.9: close waveform stream and fan out
                 end_tr(item);
-                ap.write(item);
 
-                // §2.9: notify any waiter via the global event pool
+                rd_mbx.put(item);
+            end
+        endtask
+
+        task publish_reads();
+            axi4lite_seq_item item;
+            forever begin
+                rd_mbx.get(item);
+                ap.write(item);
                 uvm_event_pool::get_global("axi4l_read_done").trigger(item);
             end
         endtask

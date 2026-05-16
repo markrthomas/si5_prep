@@ -24,6 +24,9 @@ package axi4lite_env_pkg;
             throttle = new(1);
         endfunction
 
+        // Required by pure virtual in axi4lite_drv_cbs
+        virtual function string cbs_kind(); return "err_inject"; endfunction
+
         virtual task pre_drive(axi4lite_seq_item item);
             // Probabilistic extra delay injection using rand_mode to temporarily
             // unlock the inject_delay constraint
@@ -67,6 +70,9 @@ package axi4lite_env_pkg;
         function new(string name = "axi4lite_proto_err_cbs");
             super.new(name);
         endfunction
+
+        // Required by pure virtual in axi4lite_drv_cbs
+        virtual function string cbs_kind(); return "proto_err"; endfunction
 
         virtual task pre_drive(axi4lite_seq_item item);
             if (!this.randomize()) `uvm_fatal("PROTO_CB", "Randomize failed")
