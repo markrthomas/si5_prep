@@ -356,16 +356,28 @@ package axi4lite_agent_pkg;
                 item.start_time_ps  = longint'($realtime * 1000.0);
                 aw_time_ns          = $realtime;
                 void'(begin_tr(item, "AXI4L_WRITE"));
+                // Immediate assertion: AXI4-Lite requires word-aligned addresses
+                assert (vif.monitor_cb.awaddr[1:0] == 2'b00)
+                    else `uvm_error("MON", $sformatf(
+                        "AW addr not word-aligned: 0x%08h", vif.monitor_cb.awaddr))
 
                 @(vif.monitor_cb iff (vif.monitor_cb.wvalid && vif.monitor_cb.wready));
                 item.data           = vif.monitor_cb.wdata;
                 item.strb           = vif.monitor_cb.wstrb;
                 item.aw_to_w_cycles = int'(($realtime - aw_time_ns) / CLK_PERIOD_NS + 0.5);
+                // Immediate assertion: wstrb=0 on a write is a protocol violation
+                assert (vif.monitor_cb.wstrb != 4'h0)
+                    else `uvm_error("MON", $sformatf(
+                        "W channel wstrb=0 at addr=0x%08h", item.addr))
 
                 @(vif.monitor_cb iff (vif.monitor_cb.bvalid && vif.monitor_cb.bready));
                 item.resp           = vif.monitor_cb.bresp;
                 item.end_time_ps    = longint'($realtime * 1000.0);
                 end_tr(item);
+                // Immediate assertion: only OKAY(00) and SLVERR(10) are legal for this DUT
+                assert (vif.monitor_cb.bresp inside {2'b00, 2'b10})
+                    else `uvm_error("MON", $sformatf(
+                        "Illegal bresp=0x%h at addr=0x%08h", vif.monitor_cb.bresp, item.addr))
 
                 wr_mbx.put(item);  // hand off to publisher; mailbox.put() blocks if full
             end
@@ -390,12 +402,20 @@ package axi4lite_agent_pkg;
                 item.addr          = vif.monitor_cb.araddr;
                 item.start_time_ps = longint'($realtime * 1000.0);
                 void'(begin_tr(item, "AXI4L_READ"));
+                // Immediate assertion: AR addr must be word-aligned per AXI4-Lite spec
+                assert (vif.monitor_cb.araddr[1:0] == 2'b00)
+                    else `uvm_error("MON", $sformatf(
+                        "AR addr not word-aligned: 0x%08h", vif.monitor_cb.araddr))
 
                 @(vif.monitor_cb iff (vif.monitor_cb.rvalid && vif.monitor_cb.rready));
                 item.data          = vif.monitor_cb.rdata;
                 item.resp          = vif.monitor_cb.rresp;
                 item.end_time_ps   = longint'($realtime * 1000.0);
                 end_tr(item);
+                // Immediate assertion: only OKAY(00) and SLVERR(10) are legal for this DUT
+                assert (vif.monitor_cb.rresp inside {2'b00, 2'b10})
+                    else `uvm_error("MON", $sformatf(
+                        "Illegal rresp=0x%h at addr=0x%08h", vif.monitor_cb.rresp, item.addr))
 
                 rd_mbx.put(item);
             end
