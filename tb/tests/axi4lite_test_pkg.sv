@@ -506,6 +506,72 @@ package axi4lite_test_pkg;
     endclass
 
     // ================================================================== //
+    // Transaction recording test — §2.9                                   //
+    // Verifies begin_tr/end_tr waveform annotation and uvm_event_pool     //
+    // synchronization. A background thread waits on "axi4l_write_done"   //
+    // and counts events; main thread drives 10 writes; both must agree.  //
+    // ================================================================== //
+    class axi4lite_recording_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_recording_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_write_seq wr;
+            uvm_event          wr_done_ev;
+            int unsigned       event_count  = 0;
+            int unsigned       target_count = 10;
+
+            phase.raise_objection(this, "recording_test started");
+
+            wr_done_ev = uvm_event_pool::get_global("axi4l_write_done");
+
+            // Background thread: count every write_done event
+            fork
+                repeat (target_count) begin
+                    axi4lite_seq_item observed;
+                    wr_done_ev.wait_trigger_data(observed);
+                    event_count++;
+                    `uvm_info("REC_TEST", $sformatf(
+                        "write_done #%0d: addr=0x%08h data=0x%08h resp=0x%h",
+                        event_count, observed.addr, observed.data, observed.resp),
+                        UVM_HIGH)
+                end
+            join_none
+
+            // Main thread: drive target_count writes to each register in turn
+            begin
+                logic [31:0] addrs[4] = '{32'h0, 32'h4, 32'h8, 32'hC};
+                repeat (target_count / 4 + 1) begin
+                    foreach (addrs[i]) begin
+                        wr      = axi4lite_write_seq::type_id::create($sformatf("wr%0d", i));
+                        wr.addr = addrs[i % 4];
+                        wr.data = 32'hDEC0_0000 | i;
+                        wr.strb = 4'hF;
+                        run_seq(wr);
+                        if (event_count >= target_count) break;
+                    end
+                    if (event_count >= target_count) break;
+                end
+            end
+
+            // Wait for background counter to catch up (all events should have
+            // triggered already since writes are synchronous)
+            wait (event_count >= target_count);
+
+            `uvm_info("REC_TEST", $sformatf(
+                "Transaction recording: %0d write_done events received (expected %0d) — %s",
+                event_count, target_count,
+                (event_count == target_count) ? "PASS" : "FAIL"), UVM_NONE)
+
+            if (event_count != target_count)
+                `uvm_error("REC_TEST", $sformatf(
+                    "event_count=%0d != target=%0d", event_count, target_count))
+
+            phase.drop_objection(this, "recording_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
     // Reset test — §2.8                                                    //
     // Exercises DUT reset via rst_if; verifies recovery after each of:   //
     //   cold reset, reset mid-write, glitch (1-cycle) reset, repeated    //

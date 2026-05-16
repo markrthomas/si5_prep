@@ -729,7 +729,7 @@ sequencer with multiple vif handles, scenario-parameterized testing
 
 ---
 
-### 2.9 `uvm_transaction` Recording & Wave Annotation  *(P3 — 0.5 days)*
+### 2.9 `uvm_transaction` Recording & Wave Annotation  *(P3 — 0.5 days)*  ✓ DONE
 
 **Motivation.** Transaction recording annotates waveforms with abstract-level
 transaction boundaries — invaluable for debug. Rarely implemented but impressive.

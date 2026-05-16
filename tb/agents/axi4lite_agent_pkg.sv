@@ -334,6 +334,9 @@ package axi4lite_agent_pkg;
                 item.start_time_ps  = longint'($realtime * 1000.0);  // ns → ps
                 aw_time_ns          = $realtime;
 
+                // §2.9: open a waveform transaction stream for SimVision / DVE
+                void'(begin_tr(item, "AXI4L_WRITE"));
+
                 // W handshake — capture data and cycle gap from AW
                 @(vif.monitor_cb iff (vif.monitor_cb.wvalid && vif.monitor_cb.wready));
                 item.data           = vif.monitor_cb.wdata;
@@ -344,7 +347,13 @@ package axi4lite_agent_pkg;
                 @(vif.monitor_cb iff (vif.monitor_cb.bvalid && vif.monitor_cb.bready));
                 item.resp           = vif.monitor_cb.bresp;
                 item.end_time_ps    = longint'($realtime * 1000.0);
+
+                // §2.9: close the waveform stream and fan out to analysis ports
+                end_tr(item);
                 ap.write(item);
+
+                // §2.9: notify any waiter via the global event pool
+                uvm_event_pool::get_global("axi4l_write_done").trigger(item);
             end
         endtask
 
@@ -358,12 +367,21 @@ package axi4lite_agent_pkg;
                 item.addr          = vif.monitor_cb.araddr;
                 item.start_time_ps = longint'($realtime * 1000.0);
 
+                // §2.9: open waveform stream
+                void'(begin_tr(item, "AXI4L_READ"));
+
                 // R handshake — end of read transaction
                 @(vif.monitor_cb iff (vif.monitor_cb.rvalid && vif.monitor_cb.rready));
                 item.data          = vif.monitor_cb.rdata;
                 item.resp          = vif.monitor_cb.rresp;
                 item.end_time_ps   = longint'($realtime * 1000.0);
+
+                // §2.9: close waveform stream and fan out
+                end_tr(item);
                 ap.write(item);
+
+                // §2.9: notify any waiter via the global event pool
+                uvm_event_pool::get_global("axi4l_read_done").trigger(item);
             end
         endtask
     endclass

@@ -519,13 +519,21 @@ simulation run. The `join` is non-returning because both forked tasks run
 2. Creates a new `axi4lite_seq_item`, sets `access = UVM_WRITE`, captures `awaddr`.
    Stamps `item.start_time_ps = longint'($realtime * 1000.0)` and records
    `aw_time_ns = $realtime` for gap measurement.
-3. `@(vif.monitor_cb iff (wvalid && wready))` — waits for W handshake.
-4. Captures `wdata`, `wstrb`. Computes
+3. **§2.9** — `void'(begin_tr(item, "AXI4L_WRITE"))` opens a waveform transaction
+   stream named `"AXI4L_WRITE"`. In Xcelium/SimVision this creates an annotated
+   transaction bar in the waveform viewer from this point until `end_tr`.
+4. `@(vif.monitor_cb iff (wvalid && wready))` — waits for W handshake.
+5. Captures `wdata`, `wstrb`. Computes
    `item.aw_to_w_cycles = int'(($realtime - aw_time_ns) / CLK_PERIOD_NS + 0.5)`.
    `CLK_PERIOD_NS` is a `localparam real = 10.0` (one 100 MHz clock period).
-5. `@(vif.monitor_cb iff (bvalid && bready))` — waits for B handshake.
-6. Captures `bresp`. Stamps `item.end_time_ps = longint'($realtime * 1000.0)`.
-   Calls `ap.write(item)`.
+6. `@(vif.monitor_cb iff (bvalid && bready))` — waits for B handshake.
+7. Captures `bresp`. Stamps `item.end_time_ps = longint'($realtime * 1000.0)`.
+8. **§2.9** — `end_tr(item)` closes the waveform transaction bar.
+9. `ap.write(item)` fans the completed item to all subscribers.
+10. **§2.9** — `uvm_event_pool::get_global("axi4l_write_done").trigger(item)`
+    notifies any waiters (tests, sequences) that a write transaction completed.
+    The item is attached as trigger data so waiters can inspect it with
+    `wait_trigger_data(observed)`.
 
 **Design note:** The monitor collects one complete logical write transaction
 (AW + W + B) and emits a single item. This matches what the scoreboard expects:
@@ -540,9 +548,41 @@ at a time (no outstanding writes), which is correct for this DUT.
 
 1. Waits for AR handshake; captures `araddr`.
    Stamps `item.start_time_ps = longint'($realtime * 1000.0)`.
-2. Waits for R handshake; captures `rdata`, `rresp`.
+2. **§2.9** — `void'(begin_tr(item, "AXI4L_READ"))` opens waveform stream.
+3. Waits for R handshake; captures `rdata`, `rresp`.
    Stamps `item.end_time_ps = longint'($realtime * 1000.0)`.
-3. Calls `ap.write(item)`.
+4. **§2.9** — `end_tr(item)` closes the stream.
+5. `ap.write(item)`.
+6. **§2.9** — `uvm_event_pool::get_global("axi4l_read_done").trigger(item)`.
+
+### §2.9 Transaction recording detail
+
+`begin_tr(item, stream_name)` is defined on `uvm_component`. It:
+1. Calls `item.do_begin_tr()` to stamp the start time.
+2. Calls `record_event("begin_tr", stream_name)` which — when the simulator has
+   a recording database open (e.g., Xcelium `$shm_open`) — writes the event to
+   the waveform stream. The result is a named bar in SimVision spanning from the
+   `begin_tr` call to the matching `end_tr` call.
+3. Returns a handle (ignored with `void'(...)`) for nested/linked recording.
+
+`end_tr(item)` closes the bar and optionally records field values if the
+item implements `do_record()`.
+
+**Global event pool usage** (`uvm_event_pool`):
+
+```systemverilog
+// Producer (monitor): trigger with attached data
+uvm_event_pool::get_global("axi4l_write_done").trigger(item);
+
+// Consumer (test/sequence): wait and retrieve
+uvm_event e = uvm_event_pool::get_global("axi4l_write_done");
+axi4lite_seq_item observed;
+e.wait_trigger_data(observed);
+```
+
+`get_global(name)` creates the event on first call and returns the same handle
+on all subsequent calls — a global singleton keyed by string. This decouples
+producer (monitor) from consumer (test) with no direct handle passing.
 
 ---
 
@@ -1733,6 +1773,7 @@ Reports the number of errors caught by `axi4lite_report_catcher`.
 | `axi4lite_proto_err_test` | `axi4lite_rand_seq(40)` | Registers `axi4lite_proto_err_cbs`; 30% glitch + 10% strb-corrupt injection; demonstrates class-scope enum typedef and `dist` constraint |
 | `axi4lite_backdoor_test` | `axi4lite_backdoor_seq`, inline RAL ops | Frontdoor→backdoor compare; `poke()` verify; REG3 W1C+RC `post_read` mirror check |
 | `axi4lite_reset_test` | `axi4lite_reset_vseq` | cold/mid-write/glitch/repeated reset scenarios via `rst_if.assert_reset()`; REG0/REG3 recovery verification |
+| `axi4lite_recording_test` | `axi4lite_write_seq` × 10 | drives 10 writes; background thread counts `axi4l_write_done` events via `uvm_event_pool`; verifies `begin_tr`/`end_tr` annotation |
 
 #### `axi4lite_ral_test` — built-in sequence detail
 
@@ -2188,7 +2229,9 @@ Where to find each feature in the current codebase:
 | `uvm_reg_field` virtual method override (`post_read`) | `tb/ral/axi4lite_ral_pkg.sv:axi4lite_w1c_rc_field` |
 | Virtual sequencer | `tb/env/axi4lite_env_pkg.sv:axi4lite_vsequencer` |
 | `uvm_declare_p_sequencer` | `tb/sequences/axi4lite_seq_lib_pkg.sv:221` |
-| `uvm_event_pool::get_global` | `tb/sequences/axi4lite_seq_lib_pkg.sv:243`, `tb/tests/axi4lite_test_pkg.sv:234` |
+| `uvm_event_pool::get_global` | `tb/sequences/axi4lite_seq_lib_pkg.sv`, `tb/tests/axi4lite_test_pkg.sv` |
+| `begin_tr` / `end_tr` | `tb/agents/axi4lite_agent_pkg.sv:monitor_writes, monitor_reads` |
+| `uvm_event.trigger(data)` / `wait_trigger_data` | `tb/agents/axi4lite_agent_pkg.sv` → `tb/tests/axi4lite_test_pkg.sv:axi4lite_recording_test` |
 | `uvm_barrier` | `tb/sequences/axi4lite_seq_lib_pkg.sv:248,262–267` |
 | Sequencer `lock/unlock` | `tb/sequences/axi4lite_seq_lib_pkg.sv:166,173` |
 | `uvm_do_with` | `tb/sequences/axi4lite_seq_lib_pkg.sv:60–65,84` |

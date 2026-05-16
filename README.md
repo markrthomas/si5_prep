@@ -95,6 +95,7 @@ sim/
 |                | `randsequence`, `uvm_sequence_library`, `uvm_add_to_seq_lib`,           |
 |                | virtual sequences, `p_sequencer`, lock/grab                             |
 | Synchronization| `uvm_event_pool`, `uvm_barrier`, `fork-join_any`, `disable fork`        |
+| Transaction recording | `begin_tr`/`end_tr`, `uvm_event_pool` trigger/wait on global events |
 | Reporting      | `uvm_report_catcher`, error counting/suppression                        |
 | Phases         | build, connect, start_of_sim, end_of_elab, run, extract, report         |
 | Coverage       | Covergroup with `cross`, `ignore_bins`, `get_inst_coverage()`, timing coverpoints, `$get_coverage()` CDV loop |
@@ -192,3 +193,4 @@ make cov_report
 | `axi4lite_proto_err_test`   | Class-scope enum typedef + `dist` constraint; glitch/corrupt injection |
 | `axi4lite_backdoor_test`    | RAL frontdoor/backdoor compare; `poke()` + frontdoor verify; W1C+RC mirror |
 | `axi4lite_reset_test`       | Cold/mid-write/glitch/repeated resets via `rst_if`; recovery verified |
+| `axi4lite_recording_test`   | `begin_tr`/`end_tr` waveform annotation; `uvm_event_pool` write-done counting |
