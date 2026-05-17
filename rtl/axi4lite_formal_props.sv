@@ -217,5 +217,6 @@ module axi4lite_formal_props #(
     F_COV_WS_AW:   cover property (@(posedge aclk) disable iff (rst) wr_state == WS_AW);
     F_COV_WS_W:    cover property (@(posedge aclk) disable iff (rst) wr_state == WS_W);
     F_COV_SLVERR:  cover property (@(posedge aclk) disable iff (rst) bvalid && bready && bresp == 2'b10);
+    F_COV_RSLVERR: cover property (@(posedge aclk) disable iff (rst) rvalid && rready && rresp == 2'b10);
 
 endmodule

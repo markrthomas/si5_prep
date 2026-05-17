@@ -389,7 +389,7 @@ The `uvm_field_*` macros in `uvm_object_utils_begin/end` provide automatic
 
 `extends axi4lite_seq_item`
 
-A factory-override subclass. Adds a single constraint `c_addr_oob` that forces
+A factory-override subclass. Overrides `c_addr_range` so it forces
 `addr[31:4] != 0` (out-of-range), which the DUT returns as SLVERR. The base
 class `c_addr_aligned` still applies, so `addr[1:0]` is always `2'b00`.
 
@@ -1242,7 +1242,7 @@ which constraints are active.
 
 Sends `num_txns` (default 8) writes to out-of-range addresses and expects
 `SLVERR` on each. Uses `axi4lite_err_seq_item` directly (constructed via
-`type_id::create`, not via a global factory override) so the `c_addr_oob`
+`type_id::create`, not via a global factory override) so the OOB address
 constraint (`addr[31:4] != 0`) is always active regardless of the current
 test's factory state.
 

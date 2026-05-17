@@ -42,6 +42,15 @@ package axi4lite_sb_pkg;
             shadow_reset();
         endfunction
 
+        task run_phase(uvm_phase phase);
+            uvm_event reset_ev = uvm_event_pool::get_global("axi4l_reset_done");
+            forever begin
+                reset_ev.wait_trigger();
+                shadow_reset();
+                `uvm_info("PRED", "Reset observed: shadow registers reset", UVM_HIGH)
+            end
+        endtask
+
         function void shadow_reset();
             shadow[0] = '0; shadow[1] = '0;
             shadow[2] = REG2_INIT; shadow[3] = REG3_INIT;
@@ -168,14 +177,33 @@ package axi4lite_sb_pkg;
             expected_q.push_back(t);
         endfunction
 
-        // Background drain: block until both queues are non-empty, then compare
+        // Background drain: block until both queues are non-empty, then compare.
+        // Reset events clear in-flight items and re-sync the DPI shadow model.
         task run_phase(uvm_phase phase);
+            fork
+                drain_queues();
+                track_resets();
+            join
+        endtask
+
+        task drain_queues();
             axi4lite_seq_item act, exp;
             forever begin
                 wait (actual_q.size() > 0 && expected_q.size() > 0);
                 act = actual_q.pop_front();
                 exp = expected_q.pop_front();
                 check_pair(act, exp);
+            end
+        endtask
+
+        task track_resets();
+            uvm_event reset_ev = uvm_event_pool::get_global("axi4l_reset_done");
+            forever begin
+                reset_ev.wait_trigger();
+                actual_q.delete();
+                expected_q.delete();
+                dpi_reg_reset();
+                `uvm_info("CHK", "Reset observed: cleared queues and reset DPI shadow", UVM_HIGH)
             end
         endtask
 
@@ -212,8 +240,10 @@ package axi4lite_sb_pkg;
                         act.addr, exp.data, act.data))
                     pass = 0;
                 end
-                // Tertiary check: DPI C model (independently tracks RC side effect)
-                if (!dpi_check_read(act.addr[3:2], act.data)) begin
+                // Tertiary check: DPI C model. Only successful in-range reads
+                // index the register shadow; SLVERR reads have no register value.
+                if (act.resp == 2'b00 && exp.resp == 2'b00 &&
+                    !dpi_check_read(act.addr[3:2], act.data)) begin
                     `uvm_error("CHK", $sformatf(
                         "DPI mismatch RD @ 0x%08h actual=0x%08h",
                         act.addr, act.data))

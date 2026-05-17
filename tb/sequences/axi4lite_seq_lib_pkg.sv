@@ -515,6 +515,7 @@ package axi4lite_seq_lib_pkg;
 
             // Assert reset via rst_if task
             p_sequencer.rst_vif.assert_reset(sc.hold_cycles);
+            uvm_event_pool::get_global("axi4l_reset_done").trigger();
             `uvm_info("RST_SEQ", $sformatf("%s: reset released", sc.name), UVM_HIGH)
 
             // Allow DUT to settle
@@ -573,6 +574,7 @@ package axi4lite_seq_lib_pkg;
                     begin
                         repeat (interval_cycles) @(posedge p_sequencer.rst_vif.clk);
                         p_sequencer.rst_vif.assert_reset(3);
+                        uvm_event_pool::get_global("axi4l_reset_done").trigger();
                     end
                 join_any
                 disable fork;  // kill whichever branch is still running
@@ -597,6 +599,7 @@ package axi4lite_seq_lib_pkg;
     `uvm_add_to_seq_lib(axi4lite_directed_seq, axi4lite_seq_library)
     // Corner sequences (from axi4lite_corner_seqs_pkg):
     `uvm_add_to_seq_lib(axi4lite_oob_addr_seq,   axi4lite_seq_library)
+    `uvm_add_to_seq_lib(axi4lite_oob_read_seq,   axi4lite_seq_library)
     `uvm_add_to_seq_lib(axi4lite_all_zeros_seq,   axi4lite_seq_library)
     `uvm_add_to_seq_lib(axi4lite_all_ones_seq,    axi4lite_seq_library)
 

@@ -90,6 +90,7 @@ waves:
 
 regression:
 	$(MAKE) xcelium TEST=axi4lite_smoke_test         SEED=$(SEED)
+	$(MAKE) xcelium TEST=axi4lite_oob_test           SEED=$(SEED)
 	$(MAKE) xcelium TEST=axi4lite_rand_test          SEED=$(SEED)
 	$(MAKE) xcelium TEST=axi4lite_ro_test            SEED=$(SEED)
 	$(MAKE) xcelium TEST=axi4lite_w1c_test           SEED=$(SEED)
@@ -151,6 +152,7 @@ vcs_sim:
 # Verilator: static lint + synthesizability check on RTL only
 verilator_check:
 	$(VERILATOR) $(VLT_FLAGS) ../rtl/axi4lite_slave.sv
+	$(VERILATOR) $(VLT_FLAGS) ../rtl/axi4lite_arbiter.sv
 	@echo "Verilator lint: PASSED"
 
 # iverilog: compile RTL + smoke TB (no UVM) and run simulation
@@ -178,7 +180,7 @@ multi_test:
 
 # Lint formal props module (standalone, no UVM/clocking blocks)
 formal_check:
-	$(VERILATOR) $(VLT_FLAGS) ../rtl/axi4lite_slave.sv ../rtl/axi4lite_formal_props.sv
+	$(VERILATOR) $(VLT_FLAGS) --top-module axi4lite_formal_props ../rtl/axi4lite_slave.sv ../rtl/axi4lite_formal_props.sv
 	@echo "Formal props lint: PASSED"
 
 # ==================================================================== #
@@ -204,7 +206,7 @@ help:
 	@echo "   questa         Compile + sim with Questa"
 	@echo "   vcs            Compile + sim with Synopsys VCS"
 	@echo "   waves          Xcelium with waveform dump"
-	@echo "   regression     All 17 tests, one seed"
+	@echo "   regression     All 18 tests, one seed"
 	@echo "   rand_regress   rand_test across N seeds (default N=5)"
 	@echo "   cov_report     Generate HTML coverage report (Xcelium)"
 	@echo ""

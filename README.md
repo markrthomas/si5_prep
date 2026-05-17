@@ -54,7 +54,7 @@ tb/
                            interleave_vseq (uvm_barrier, fork-join), multi_env
                            (two active agents + passive monitor + passive cfg)
   sequences/
-    axi4lite_corner_seqs_pkg.sv  Corner-case sequences: oob_addr (c_addr_oob via
+    axi4lite_corner_seqs_pkg.sv  Corner-case sequences: oob_addr/oob_read via
                                   err_seq_item, start_item/randomize/finish_item),
                                   aw_before_w, w_before_aw (inject_delay for gap),
                                   all_zeros, all_ones (explicit data constraints)
@@ -151,7 +151,7 @@ make xcelium
 # Specific test + seed
 make xcelium TEST=axi4lite_rand_test SEED=42
 
-# All 17 tests (single-agent)
+# All 18 tests (single-agent)
 make regression
 
 # Random test across 10 seeds
@@ -188,6 +188,7 @@ make cov_report
 | Test class                  | What it covers                                    |
 |-----------------------------|---------------------------------------------------|
 | `axi4lite_smoke_test`       | Write + readback REG0                             |
+| `axi4lite_oob_test`         | Out-of-range writes and reads return SLVERR       |
 | `axi4lite_rand_test`        | 50 random accesses with randcase weighting        |
 | `axi4lite_ro_test`          | REG2 ignores writes, returns reset value          |
 | `axi4lite_w1c_test`         | W1C bits + clear-on-read behavior                 |

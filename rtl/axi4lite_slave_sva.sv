@@ -311,6 +311,7 @@ module axi4lite_slave_sva #(
     COV_B_RESP:       cover property (@(posedge aclk) disable iff (rst) bvalid  && bready);
     COV_R_RESP:       cover property (@(posedge aclk) disable iff (rst) rvalid  && rready);
     COV_BSLVERR:      cover property (@(posedge aclk) disable iff (rst) bvalid && bready && bresp == 2'b10);
+    COV_RSLVERR:      cover property (@(posedge aclk) disable iff (rst) rvalid && rready && rresp == 2'b10);
 
     // §2.7.2 FSM state covers
     COV_WS_AW:        cover property (@(posedge aclk) disable iff (rst) wr_state == WS_AW);

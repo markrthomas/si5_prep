@@ -104,6 +104,28 @@ package axi4lite_test_pkg;
     endclass
 
     // ================================================================== //
+    // Out-of-range test                                                    //
+    // ================================================================== //
+    class axi4lite_oob_test extends axi4lite_base_test;
+        `uvm_component_utils(axi4lite_oob_test)
+        function new(string name, uvm_component parent); super.new(name, parent); endfunction
+
+        task run_phase(uvm_phase phase);
+            axi4lite_oob_addr_seq wr_oob;
+            axi4lite_oob_read_seq rd_oob;
+            phase.raise_objection(this, "oob_test started");
+
+            wr_oob = axi4lite_oob_addr_seq::type_id::create("wr_oob");
+            run_seq(wr_oob);
+
+            rd_oob = axi4lite_oob_read_seq::type_id::create("rd_oob");
+            run_seq(rd_oob);
+
+            phase.drop_objection(this, "oob_test done");
+        endtask
+    endclass
+
+    // ================================================================== //
     // Random test                                                          //
     // ================================================================== //
     class axi4lite_rand_test extends axi4lite_base_test;

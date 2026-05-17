@@ -87,9 +87,9 @@ package axi4lite_agent_pkg;
     // ------------------------------------------------------------------ //
     class axi4lite_err_seq_item extends axi4lite_seq_item;
         `uvm_object_utils(axi4lite_err_seq_item)
-        // Always drives out-of-range address to provoke SLVERR
-        constraint c_addr_oob { addr[ADDR_W_LOC-1:4] != '0; addr[1:0] == 2'b00; }
         localparam int ADDR_W_LOC = 32;
+        // Override the base in-range constraint to provoke SLVERR.
+        constraint c_addr_range { addr[ADDR_W_LOC-1:4] != '0; }
         function new(string name = "axi4lite_err_seq_item"); super.new(name); endfunction
     endclass
 

@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 // AXI4-Lite slave: four 32-bit registers
 //   REG0 (0x00): R/W
 //   REG1 (0x04): R/W
@@ -133,16 +135,20 @@ module axi4lite_slave #(
                         arready  <= 1'b0;
                         rvalid   <= 1'b1;
                         rresp    <= OKAY;
-                        case (araddr[3:2])
-                            2'd0: rdata <= reg0;
-                            2'd1: rdata <= reg1;
-                            2'd2: rdata <= REG2_RST;
-                            2'd3: begin
-                                rdata <= reg3;
-                                reg3  <= '0;   // clear-on-read; write FSM overrides below
-                            end
-                            default: begin rdata <= '0; rresp <= SLVERR; end
-                        endcase
+                        if (araddr[ADDR_W-1:4] != '0) begin
+                            rdata <= '0;
+                            rresp <= SLVERR;
+                        end else begin
+                            case (araddr[3:2])
+                                2'd0: rdata <= reg0;
+                                2'd1: rdata <= reg1;
+                                2'd2: rdata <= REG2_RST;
+                                2'd3: begin
+                                    rdata <= reg3;
+                                    reg3  <= '0;   // clear-on-read; write FSM overrides below
+                                end
+                            endcase
+                        end
                         rd_state <= RS_DATA;
                     end
                 end

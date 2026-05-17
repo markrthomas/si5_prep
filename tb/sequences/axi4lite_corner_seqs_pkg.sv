@@ -13,7 +13,7 @@ package axi4lite_corner_seqs_pkg;
     // ================================================================== //
     // OOB address sequence — §2.3.3                                       //
     // Sends num_txns writes to out-of-range addresses via                 //
-    // axi4lite_err_seq_item (c_addr_oob constraint); expects SLVERR each. //
+    // axi4lite_err_seq_item; expects SLVERR each.                         //
     // Demonstrates constraint_mode override via explicit subclass instead  //
     // of factory, and start_item/randomize()/finish_item explicit flow.   //
     // ================================================================== //
@@ -30,8 +30,8 @@ package axi4lite_corner_seqs_pkg;
             axi4lite_err_seq_item err_item;
             axi4lite_seq_item     rsp;
             repeat (num_txns) begin
-                // Construct error item directly (not via factory type override)
-                // so c_addr_oob is always active regardless of test context.
+                // Construct error item directly so OOB constraints are active
+                // regardless of factory override context.
                 err_item = axi4lite_err_seq_item::type_id::create("oob");
                 start_item(err_item);
                 if (!err_item.randomize() with {
@@ -40,10 +40,51 @@ package axi4lite_corner_seqs_pkg;
                 }) `uvm_fatal("OOB_RAND", "OOB address randomization failed")
                 finish_item(err_item);
                 get_response(rsp);
-                `uvm_info("OOB_SEQ", $sformatf(
-                    "addr=0x%08h resp=0x%h (%s)",
-                    err_item.addr, rsp.resp,
-                    (rsp.resp == 2'b10) ? "SLVERR-ok" : "UNEXPECTED"), UVM_MEDIUM)
+                if (rsp.resp != 2'b10)
+                    `uvm_error("OOB_SEQ", $sformatf(
+                        "addr=0x%08h expected SLVERR, got resp=0x%h",
+                        err_item.addr, rsp.resp))
+                else
+                    `uvm_info("OOB_SEQ", $sformatf(
+                        "addr=0x%08h resp=0x%h SLVERR-ok",
+                        err_item.addr, rsp.resp), UVM_MEDIUM)
+            end
+        endtask
+    endclass
+
+    // ================================================================== //
+    // OOB read sequence — mirrors the write-side OOB test and verifies   //
+    // that high address bits do not alias back into the valid register   //
+    // window. The expected response is SLVERR with zero read data.       //
+    // ================================================================== //
+    class axi4lite_oob_read_seq extends uvm_sequence #(axi4lite_seq_item);
+        `uvm_object_utils(axi4lite_oob_read_seq)
+
+        int unsigned num_txns = 8;
+
+        function new(string name = "axi4lite_oob_read_seq");
+            super.new(name);
+        endfunction
+
+        task body();
+            axi4lite_err_seq_item err_item;
+            axi4lite_seq_item     rsp;
+            repeat (num_txns) begin
+                err_item = axi4lite_err_seq_item::type_id::create("oob_rd");
+                start_item(err_item);
+                if (!err_item.randomize() with {
+                    access == UVM_READ;
+                }) `uvm_fatal("OOB_RD_RAND", "OOB read address randomization failed")
+                finish_item(err_item);
+                get_response(rsp);
+                if (rsp.resp != 2'b10 || rsp.data != 32'h0)
+                    `uvm_error("OOB_RD_SEQ", $sformatf(
+                        "addr=0x%08h expected SLVERR/0 data, got resp=0x%h data=0x%08h",
+                        err_item.addr, rsp.resp, rsp.data))
+                else
+                    `uvm_info("OOB_RD_SEQ", $sformatf(
+                        "addr=0x%08h resp=0x%h data=0x%08h",
+                        err_item.addr, rsp.resp, rsp.data), UVM_MEDIUM)
             end
         endtask
     endclass

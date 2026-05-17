@@ -29,8 +29,9 @@ else
     endif
 endif
 
-# Pass through any Makefile variables the sub-make understands
-SIM_VARS := TEST=$(TEST) SEED=$(SEED) WAVES=$(WAVES) N=$(N) TIMEOUT=$(TIMEOUT)
+# Pass through only variables explicitly set by the caller. Passing TEST=
+# would override sim/Makefile's defaults with empty values.
+SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT,$(if $($(v)),$(v)=$($(v))))
 
 .PHONY: all rtl_test rtl_check sim \
         regression rand_regress waves \
@@ -99,7 +100,7 @@ help:
 	@echo " UVM simulations (requires Xcelium / Questa / VCS license):"
 	@echo "   sim                Xcelium run (TEST=$(TEST)  SEED=$(SEED))"
 	@echo "   multi_test         §2.10 multi-initiator (arbiter + 2 agents)"
-	@echo "   regression         All 16 tests, one seed"
+	@echo "   regression         All 18 tests, one seed"
 	@echo "   rand_regress       rand_test across N seeds (default N=5)"
 	@echo "   waves              Xcelium with waveform dump"
 	@echo "   cov_report         Generate HTML coverage report"

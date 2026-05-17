@@ -346,8 +346,6 @@ package axi4lite_env_pkg;
             predictor = uvm_reg_predictor #(axi4lite_seq_item)::type_id::create("predictor", this);
             predictor.map     = regblock.axi4lite_map;
             predictor.adapter = adapter;
-
-            regblock.axi4lite_map.set_sequencer(agent.sqr, adapter);
         endfunction
 
         function void connect_phase(uvm_phase phase);
@@ -362,6 +360,7 @@ package axi4lite_env_pkg;
 
             // Monitor → RAL predictor (keeps mirror values current)
             agent.ap.connect(predictor.bus_in);
+            regblock.axi4lite_map.set_sequencer(agent.sqr, predictor.adapter);
 
             // Wire virtual sequencer to real sequencer and reset interface
             vseqr.axi_sqr = agent.sqr;

@@ -48,6 +48,12 @@ module rtl_smoke_tb;
     // Helper tasks                                                         //
     // ------------------------------------------------------------------ //
     task axi_write(input logic [31:0] addr, data, input logic [3:0] strb);
+        logic [1:0] resp;
+        axi_write_resp(addr, data, strb, resp);
+    endtask
+
+    task axi_write_resp(input logic [31:0] addr, data, input logic [3:0] strb,
+                        output logic [1:0] resp);
         @(posedge aclk);
         awaddr  <= addr;  awvalid <= 1;
         wdata   <= data;  wstrb   <= strb;  wvalid <= 1;
@@ -60,10 +66,17 @@ module rtl_smoke_tb;
         wvalid  <= 0;
         // Wait for B
         while (!bvalid)  @(posedge aclk);
+        resp = bresp;
         @(posedge aclk);
     endtask
 
     task axi_read(input logic [31:0] addr, output logic [31:0] data);
+        logic [1:0] resp;
+        axi_read_resp(addr, data, resp);
+    endtask
+
+    task axi_read_resp(input logic [31:0] addr, output logic [31:0] data,
+                       output logic [1:0] resp);
         @(posedge aclk);
         araddr  <= addr;  arvalid <= 1;
         @(posedge aclk);
@@ -71,6 +84,7 @@ module rtl_smoke_tb;
         arvalid <= 0;
         while (!rvalid)  @(posedge aclk);
         data = rdata;
+        resp = rresp;
         @(posedge aclk);
     endtask
 
@@ -86,6 +100,7 @@ module rtl_smoke_tb;
     // Stimulus                                                             //
     // ------------------------------------------------------------------ //
     logic [31:0] rval;
+    logic [1:0]  resp;
 
     initial begin
         // Reset
@@ -126,6 +141,17 @@ module rtl_smoke_tb;
         axi_write(32'h0, 32'h0000_0000, 4'hF);
         axi_read (32'h0, rval);
         `CHECK(rval === 32'h0000_0000, "REG0 write zero")
+
+        // -- Test 7: out-of-range write returns SLVERR and does not update REG0 --
+        axi_write_resp(32'h10, 32'hCAFE_BABE, 4'hF, resp);
+        `CHECK(resp === 2'b10, "OOB write returns SLVERR")
+        axi_read(32'h0, rval);
+        `CHECK(rval === 32'h0000_0000, "OOB write does not alias REG0")
+
+        // -- Test 8: out-of-range read returns SLVERR with zero data --
+        axi_read_resp(32'h10, rval, resp);
+        `CHECK(resp === 2'b10, "OOB read returns SLVERR")
+        `CHECK(rval === 32'h0000_0000, "OOB read returns zero data")
 
         // Summary
         $display("------------------------------");
