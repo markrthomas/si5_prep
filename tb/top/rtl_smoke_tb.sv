@@ -16,6 +16,13 @@ module rtl_smoke_tb;
     logic aresetn = 0;
     always #CLK_HALF aclk = ~aclk;
 
+`ifdef WAVES
+    initial begin
+        $dumpfile("rtl_smoke.vcd");
+        $dumpvars(0, rtl_smoke_tb);
+    end
+`endif
+
     // ------------------------------------------------------------------ //
     // AXI4-Lite signals                                                    //
     // ------------------------------------------------------------------ //

@@ -72,7 +72,7 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
 
 .PHONY: all xcelium questa vcs \
         waves regression rand_regress \
-        verilator_check iverilog_check iverilog_sim \
+        verilator_check iverilog_check iverilog_sim iverilog_waves \
         formal_check multi_test \
         cov_report clean help
 
@@ -167,6 +167,16 @@ iverilog_sim: iverilog_check
 	$(VVP) ../rtl_smoke.vvp
 	@echo "iverilog simulation complete"
 
+iverilog_waves:
+	$(IVERILOG) -g2012 -Wall -DWAVES \
+	    -o ../rtl_smoke.vvp \
+	    ../rtl/axi4lite_slave.sv \
+	    ../tb/top/rtl_smoke_tb.sv
+	@echo "iverilog compile: PASSED"
+	$(VVP) ../rtl_smoke.vvp
+	vcd2fst rtl_smoke.vcd ../rtl_smoke.fst && rm -f rtl_smoke.vcd
+	@echo "Waveform written to rtl_smoke.fst  (open with: gtkwave ../rtl_smoke.fst)"
+
 rtl_check: verilator_check iverilog_sim
 
 # Multi-initiator test — separate top (tb_top_multi) + arbiter
@@ -191,7 +201,7 @@ clean:
 	rm -rf $(QUESTA_WORK) transcript *.wlf
 	rm -rf simv simv.daidir csrc DVEfiles ucli.key
 	rm -rf cov_report.html cov_report.xml
-	rm -f ../rtl_smoke.vvp ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.o
+	rm -f ../rtl_smoke.vvp ../rtl_smoke.fst rtl_smoke.vcd ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.o
 	rm -rf obj_dir  # verilator output
 
 # ==================================================================== #
@@ -214,6 +224,7 @@ help:
 	@echo "   verilator_check  Lint with Verilator"
 	@echo "   iverilog_check   Compile with iverilog"
 	@echo "   iverilog_sim     Compile + run smoke TB"
+	@echo "   iverilog_waves   Compile + run smoke TB with FST waveform dump"
 	@echo "   rtl_check        Both verilator + iverilog"
 	@echo "   formal_check     Verilator lint of formal props module"
 	@echo "   multi_test       §2.10 multi-initiator (arbiter + 2 agents)"
