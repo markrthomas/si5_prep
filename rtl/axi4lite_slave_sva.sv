@@ -177,17 +177,16 @@ module axi4lite_slave_sva #(
         (rvalid && rready) |=> (rd_state == RS_IDLE);
     endproperty
 
-    // ------------------------------------------------------------------
     // §2.7.3 Performance bounds: response within PERF_BOUND cycles
-    // ------------------------------------------------------------------
+    // (##[1:N] used because DUT is registered/FSM-based; Verilator does not support ##[0:N])
     property p_write_perf_bound;
         @(posedge aclk) disable iff (rst)
-        (awvalid && awready) |-> ##[0:PERF_BOUND] (bvalid && bready);
+        (awvalid && awready) |-> ##[1:PERF_BOUND] (bvalid && bready);
     endproperty
 
     property p_read_perf_bound;
         @(posedge aclk) disable iff (rst)
-        (arvalid && arready) |-> ##[0:PERF_BOUND] (rvalid && rready);
+        (arvalid && arready) |-> ##[1:PERF_BOUND] (rvalid && rready);
     endproperty
 
     // ------------------------------------------------------------------

@@ -633,13 +633,13 @@ the DUT — demonstrates the power of bound assertions vs. external monitors.
 // Write transaction must complete (AW→B) within 8 cycles
 property p_write_perf_bound;
     @(posedge aclk) disable iff (rst)
-    (awvalid && awready) |-> ##[0:8] (bvalid && bready);
+    (awvalid && awready) |-> ##[1:8] (bvalid && bready);
 endproperty
 
 // Read transaction (AR→R) within 4 cycles
 property p_read_perf_bound;
     @(posedge aclk) disable iff (rst)
-    (arvalid && arready) |-> ##[0:4] (rvalid && rready);
+    (arvalid && arready) |-> ##[1:4] (rvalid && rready);
 endproperty
 ```
 
@@ -839,6 +839,15 @@ virtual sequencer, barrier synchronization, separate cfg objects per agent
 
 Items with no upstream dependencies (can start anytime):
 §2.3.2 `randsequence`, §2.7 SVA liveness, §2.6.2 Custom field type
+
+## 3. Deep Research & Stability Fixes *(2026-05-16)*
+
+The following critical stability and methodology fixes were identified and applied during final environment validation:
+
+- **RTL: REG3 Simultaneous Access Priority:** Fixed a race condition where simultaneous W1C and RC accesses to REG3 resulted in non-deterministic behavior. Updated RTL to ensure RC (Read-Clear) has ultimate priority, clearing all bits even if a W1C write occurs in the same cycle.
+- **TB: Monitor Deterministic Ordering:** Refactored `axi4lite_monitor` to use a unified `publish_transactions` task with internal mailboxes. This ensures that if a Read and Write complete in the same cycle, the Read is always published to the scoreboard first, matching the DUT's Read-before-Write update priority and eliminating scoreboard race conditions.
+- **SVA/Formal: Verilator Compatibility:** Updated all performance bound properties from `##[0:N]` to `##[1:N]`. This maintains Verilator/Formal compatibility (which lacks support for `##0` in ranges) while remaining correct for the registered, FSM-based DUT.
+- **Validation:** Created `tb/top/rtl_simul_tb.sv` to empirically verify the simultaneous access behavior and confirm the fix.
 
 ---
 

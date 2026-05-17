@@ -10,9 +10,11 @@ portable to Questa/VCS, with iverilog + Verilator RTL backup checks.
 | 0x00   | REG0 | RW      | 0x0          | Full read/write with byte enables   |
 | 0x04   | REG1 | RW      | 0x0          | Full read/write with byte enables   |
 | 0x08   | REG2 | RO      | 0xDEAD_BEEF  | Writes silently ignored             |
-| 0x0C   | REG3 | W1C/RC  | 0xFFFF_FFFF  | Write-1-clears bits; clears on read |
+| 0x0C   | REG3 | W1C/RC  | 0xFFFF_FFFF  | Write-1-clears bits; clears on read (RC has priority) |
 
 Write simultaneously to both AW+W channels; out-of-range address (bits[31:4]≠0) returns SLVERR.
+Simultaneous Read and Write to the same register: Read is processed before the Write update (returns OLD value).
+Specifically for REG3: if a W1C write and an RC read occur in the same cycle, the RC clears all bits (including those targetted by W1C).
 
 ## Repository structure
 

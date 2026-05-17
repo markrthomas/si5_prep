@@ -182,12 +182,12 @@ module axi4lite_formal_props #(
     // Performance bound
     property p_write_perf_bound;
         @(posedge aclk) disable iff (rst)
-        (awvalid && awready) |-> ##[0:PERF_BOUND] (bvalid && bready);
+        (awvalid && awready) |-> ##[1:PERF_BOUND] (bvalid && bready);
     endproperty
 
     property p_read_perf_bound;
         @(posedge aclk) disable iff (rst)
-        (arvalid && arready) |-> ##[0:PERF_BOUND] (rvalid && rready);
+        (arvalid && arready) |-> ##[1:PERF_BOUND] (rvalid && rready);
     endproperty
 
     F_BVALID_STABLE:   assert property (p_bvalid_stable)            else $error("[FORMAL] bvalid deasserted before bready");

@@ -309,7 +309,7 @@ package axi4lite_agent_pkg;
         uvm_analysis_port #(axi4lite_seq_item) ap;
 
         // Typed mailboxes — producer/consumer decoupling between the
-        // collection tasks (collect_writes/reads) and the publish tasks.
+        // collection tasks (collect_writes/reads) and the publish task.
         // 'mailbox #(T)' is a built-in SV parameterised class; new(0) = unbounded.
         mailbox #(axi4lite_seq_item) wr_mbx;
         mailbox #(axi4lite_seq_item) rd_mbx;
@@ -333,15 +333,40 @@ package axi4lite_agent_pkg;
         endfunction
 
         task run_phase(uvm_phase phase);
-            // Four concurrent threads: collect and publish are decoupled via mailbox.
+            // Three concurrent threads: collect and publish are decoupled via mailbox.
             // collect_* tasks put completed items into the mailbox;
-            // publish_* tasks get items and fan them out to analysis ports + events.
+            // publish_transactions gets items and fans them out to analysis ports + events.
             fork
                 collect_writes();
                 collect_reads();
-                publish_writes();
-                publish_reads();
+                publish_transactions();
             join
+        endtask
+
+        // Publish: get from mailboxes, fan out to analysis port + global event.
+        // Ensures deterministic ordering if a read and write complete in the same cycle:
+        // Read is published first to match DUT register-read priority.
+        task publish_transactions();
+            axi4lite_seq_item wr_item, rd_item;
+            forever begin
+                // Wait for at least one item to be available in either mailbox
+                wait (wr_mbx.num() > 0 || rd_mbx.num() > 0);
+
+                // If both are available, publish RD first to match DUT register-update order.
+                // try_get() is non-blocking and returns 1 on success.
+                if (rd_mbx.try_get(rd_item)) begin
+                    ap.write(rd_item);
+                    uvm_event_pool::get_global("axi4l_read_done").trigger(rd_item);
+                end
+                if (wr_mbx.try_get(wr_item)) begin
+                    ap.write(wr_item);
+                    uvm_event_pool::get_global("axi4l_write_done").trigger(wr_item);
+                end
+
+                // Small delay to ensure we don't spin in a tight loop if items
+                // are added very rapidly in the same delta cycle.
+                @(vif.monitor_cb);
+            end
         endtask
 
         // Collect: sample AW → W → B, open/close waveform stream, put to mailbox
@@ -383,16 +408,6 @@ package axi4lite_agent_pkg;
             end
         endtask
 
-        // Publish: get from mailbox, fan out to analysis port + global event
-        task publish_writes();
-            axi4lite_seq_item item;
-            forever begin
-                wr_mbx.get(item);  // blocks until collect_writes puts an item
-                ap.write(item);
-                uvm_event_pool::get_global("axi4l_write_done").trigger(item);
-            end
-        endtask
-
         task collect_reads();
             axi4lite_seq_item item;
             forever begin
@@ -418,15 +433,6 @@ package axi4lite_agent_pkg;
                         "Illegal rresp=0x%h at addr=0x%08h", vif.monitor_cb.rresp, item.addr))
 
                 rd_mbx.put(item);
-            end
-        endtask
-
-        task publish_reads();
-            axi4lite_seq_item item;
-            forever begin
-                rd_mbx.get(item);
-                ap.write(item);
-                uvm_event_pool::get_global("axi4l_read_done").trigger(item);
             end
         endtask
     endclass

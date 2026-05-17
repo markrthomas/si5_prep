@@ -61,7 +61,7 @@ Organized by likely interview question angle.
 | Safety — stability | `AW_VALID_STABLE` etc. | AXI §A3.2.1: once `xVALID` asserts, it must not drop before `xREADY`; payload must not change while held |
 | Liveness | `AW_MUST_ACCEPT`, `B_RESP_ARRIVES` | `\|-> ##[1:TIMEOUT]` — the DUT *must* accept the address and *must* send a response within 32 cycles; simulation can't just hang |
 | FSM state-machine | `BVALID_IN_RESP`, `B_HS_TO_IDLE` | Internal `wr_state` passed through `bind` port list; asserts `bvalid` is only ever asserted in `WS_RESP`, and B-handshake must return FSM to `WS_IDLE` next cycle |
-| Performance bounds | `WR_PERF_BOUND`, `RD_PERF_BOUND` | `(AW handshake) \|-> ##[0:8] (B handshake)` — write must complete within 8 cycles; tighter than TIMEOUT, catches latency regressions |
+| Performance bounds | `WR_PERF_BOUND`, `RD_PERF_BOUND` | `(AW handshake) \|-> ##[1:8] (B handshake)` — write must complete within 8 cycles; tighter than TIMEOUT, catches latency regressions |
 | Formal module | `rtl/axi4lite_formal_props.sv` | Standalone module with `assume` (master obligations) + `assert` (DUT obligations); no UVM/clocking-block deps; lint with `make formal_check` |
 
 ---

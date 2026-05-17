@@ -504,91 +504,39 @@ Creates `ap` (analysis port), retrieves `cfg`, validates, assigns `vif = cfg.mon
 
 #### `run_phase`
 
-Spawns two concurrent threads with `fork-join` (both run forever):
+Spawns three concurrent threads with `fork-join` (all run forever):
 
 ```
 fork
-    monitor_writes()   ← tracks AW → W → B
-    monitor_reads()    ← tracks AR → R
+    collect_writes()        ← tracks AW → W → B
+    collect_reads()         ← tracks AR → R
+    publish_transactions()  ← merges and fans out items
 join
 ```
 
-Using `fork-join` (not `fork-join_none`) means `run_phase` itself never
-returns, which is correct: `run_phase` must remain alive for the full
-simulation run. The `join` is non-returning because both forked tasks run
-`forever`.
+#### `publish_transactions()`
 
-#### `monitor_writes()`
+This task implements deterministic ordering for simultaneous transactions. It polls the internal typed mailboxes (`wr_mbx`, `rd_mbx`) and, if both a read and write complete in the same cycle, it **always publishes the read first**. This aligns the testbench with the DUT's confirmed Read-before-Write register update priority, ensuring the scoreboard receives stimulus in the same order as the RTL processes it.
+
+#### `collect_writes()`
 
 1. `@(vif.monitor_cb iff (awvalid && awready))` — edge-triggered wait for the
-   AW handshake (both sides asserted simultaneously on the monitor sampling edge).
+   AW handshake.
 2. Creates a new `axi4lite_seq_item`, sets `access = UVM_WRITE`, captures `awaddr`.
    Stamps `item.start_time_ps = longint'($realtime * 1000.0)` and records
    `aw_time_ns = $realtime` for gap measurement.
 3. **§2.9** — `void'(begin_tr(item, "AXI4L_WRITE"))` opens a waveform transaction
-   stream named `"AXI4L_WRITE"`. In Xcelium/SimVision this creates an annotated
-   transaction bar in the waveform viewer from this point until `end_tr`.
+   stream.
 4. `@(vif.monitor_cb iff (wvalid && wready))` — waits for W handshake.
-5. Captures `wdata`, `wstrb`. Computes
-   `item.aw_to_w_cycles = int'(($realtime - aw_time_ns) / CLK_PERIOD_NS + 0.5)`.
-   `CLK_PERIOD_NS` is a `localparam real = 10.0` (one 100 MHz clock period).
+5. Captures `wdata`, `wstrb`.
 6. `@(vif.monitor_cb iff (bvalid && bready))` — waits for B handshake.
 7. Captures `bresp`. Stamps `item.end_time_ps = longint'($realtime * 1000.0)`.
 8. **§2.9** — `end_tr(item)` closes the waveform transaction bar.
-9. `ap.write(item)` fans the completed item to all subscribers.
-10. **§2.9** — `uvm_event_pool::get_global("axi4l_write_done").trigger(item)`
-    notifies any waiters (tests, sequences) that a write transaction completed.
-    The item is attached as trigger data so waiters can inspect it with
-    `wait_trigger_data(observed)`.
+9. `wr_mbx.put(item)` hands the completed item to the publisher.
 
-**Design note:** The monitor collects one complete logical write transaction
-(AW + W + B) and emits a single item. This matches what the scoreboard expects:
-it sees writes as atomic operations, not three separate channel events.
+#### `collect_reads()`
 
-**Limitation:** If AW and W arrive in different cycles (WS_AW or WS_W paths in
-the DUT FSM), the monitor handles them correctly because it waits for each
-handshake independently. However, the monitor assumes the DUT processes one write
-at a time (no outstanding writes), which is correct for this DUT.
-
-#### `monitor_reads()`
-
-1. Waits for AR handshake; captures `araddr`.
-   Stamps `item.start_time_ps = longint'($realtime * 1000.0)`.
-2. **§2.9** — `void'(begin_tr(item, "AXI4L_READ"))` opens waveform stream.
-3. Waits for R handshake; captures `rdata`, `rresp`.
-   Stamps `item.end_time_ps = longint'($realtime * 1000.0)`.
-4. **§2.9** — `end_tr(item)` closes the stream.
-5. `ap.write(item)`.
-6. **§2.9** — `uvm_event_pool::get_global("axi4l_read_done").trigger(item)`.
-
-### §2.9 Transaction recording detail
-
-`begin_tr(item, stream_name)` is defined on `uvm_component`. It:
-1. Calls `item.do_begin_tr()` to stamp the start time.
-2. Calls `record_event("begin_tr", stream_name)` which — when the simulator has
-   a recording database open (e.g., Xcelium `$shm_open`) — writes the event to
-   the waveform stream. The result is a named bar in SimVision spanning from the
-   `begin_tr` call to the matching `end_tr` call.
-3. Returns a handle (ignored with `void'(...)`) for nested/linked recording.
-
-`end_tr(item)` closes the bar and optionally records field values if the
-item implements `do_record()`.
-
-**Global event pool usage** (`uvm_event_pool`):
-
-```systemverilog
-// Producer (monitor): trigger with attached data
-uvm_event_pool::get_global("axi4l_write_done").trigger(item);
-
-// Consumer (test/sequence): wait and retrieve
-uvm_event e = uvm_event_pool::get_global("axi4l_write_done");
-axi4lite_seq_item observed;
-e.wait_trigger_data(observed);
-```
-
-`get_global(name)` creates the event on first call and returns the same handle
-on all subsequent calls — a global singleton keyed by string. This decouples
-producer (monitor) from consumer (test) with no direct handle passing.
+Identical flow to `collect_writes()` but for the AR/R channels. Completed items are placed in `rd_mbx`.
 
 ---
 

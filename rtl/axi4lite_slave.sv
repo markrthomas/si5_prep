@@ -14,7 +14,7 @@ module axi4lite_slave #(
     input  logic                    aresetn,
 
     input  logic [ADDR_W-1:0]       awaddr,
-    input  logic [2:0]              awprot,
+    input  logic [2:0]          awprot,
     input  logic                    awvalid,
     output logic                    awready,
 
@@ -28,7 +28,7 @@ module axi4lite_slave #(
     input  logic                    bready,
 
     input  logic [ADDR_W-1:0]       araddr,
-    input  logic [2:0]              arprot,
+    input  logic [2:0]          arprot,
     input  logic                    arvalid,
     output logic                    arready,
 
@@ -105,9 +105,10 @@ module axi4lite_slave #(
     // ------------------------------------------------------------------ //
     // Combined sequential logic                                            //
     // Single always_ff avoids multiple-driver issues on reg3.             //
-    // Read FSM section executes first (lower priority on reg3);           //
-    // write section executes second — its NBA wins on reg3 if both fire.  //
     // ------------------------------------------------------------------ //
+    logic reading_reg3;
+    assign reading_reg3 = (rd_state == RS_IDLE && arvalid && arready && araddr[ADDR_W-1:4] == '0 && araddr[3:2] == 2'd3);
+
     always_ff @(posedge aclk or negedge aresetn) begin
         if (!aresetn) begin
             wr_state    <= WS_IDLE;
@@ -128,7 +129,7 @@ module axi4lite_slave #(
             reg3        <= '1;
         end else begin
 
-            // ---- Read FSM (lower priority on reg3) ----
+            // ---- Read FSM ----
             case (rd_state)
                 RS_IDLE: begin
                     if (arvalid && arready) begin
@@ -145,7 +146,7 @@ module axi4lite_slave #(
                                 2'd2: rdata <= REG2_RST;
                                 2'd3: begin
                                     rdata <= reg3;
-                                    reg3  <= '0;   // clear-on-read; write FSM overrides below
+                                    // reg3 clear-on-read is handled in the unified register update section below
                                 end
                             endcase
                         end
@@ -166,7 +167,6 @@ module axi4lite_slave #(
             case (wr_state)
                 WS_IDLE: begin
                     if (awvalid && wvalid) begin
-                        // Both channels present simultaneously
                         awready  <= 1'b0;
                         wready   <= 1'b0;
                         bvalid   <= 1'b1;
@@ -210,17 +210,32 @@ module axi4lite_slave #(
                 default: wr_state <= WS_IDLE;
             endcase
 
-            // ---- Register updates (write has higher priority on reg3) ----
+            // ---- Register updates ----
+            // REG0, REG1 (RW)
             if (wr_fire && (wr_fire_addr[ADDR_W-1:4] == '0)) begin
                 for (int i = 0; i < STRB_W; i++) begin
                     if (wr_fire_strb[i]) begin
                         case (wr_fire_addr[3:2])
                             2'd0: reg0[i*8+:8] <= wr_fire_data[i*8+:8];
                             2'd1: reg1[i*8+:8] <= wr_fire_data[i*8+:8];
-                            2'd2: ;  // RO
-                            2'd3: reg3[i*8+:8] <= reg3[i*8+:8] & ~wr_fire_data[i*8+:8];
+                            default: ;
                         endcase
                     end
+                end
+            end
+
+            // REG3 (W1C + RC)
+            // Priority: Read-clear happens if requested, clearing the register.
+            // If a Write-clear also happens, it clears bits of the OLD value,
+            // but the Read-clear effectively overrides it to 0 if we want
+            // "both clear" behavior. Here we give Read-clear ultimate priority
+            // to ensure it clears everything.
+            if (reading_reg3) begin
+                reg3 <= '0;
+            end else if (wr_fire && (wr_fire_addr[ADDR_W-1:4] == '0) && (wr_fire_addr[3:2] == 2'd3)) begin
+                for (int i = 0; i < STRB_W; i++) begin
+                    if (wr_fire_strb[i])
+                        reg3[i*8+:8] <= reg3[i*8+:8] & ~wr_fire_data[i*8+:8];
                 end
             end
 
