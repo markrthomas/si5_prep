@@ -34,12 +34,12 @@ endif
 SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT,$(if $($(v)),$(v)=$($(v))))
 
 .PHONY: all rtl_test rtl_check sim \
-        regression rand_regress waves \
+        regression rand_regress waves iverilog_waves \
         formal_check multi_test cov_report \
         clean help _no_rtl_tool
 
 # ── Default ─────────────────────────────────────────────────────────────────
-all: rtl_test
+all: help
 
 # ── RTL test (Verilator lint or iverilog compile+sim) ───────────────────────
 rtl_test: _rtl_tool_banner
@@ -75,6 +75,9 @@ rand_regress:
 waves:
 	$(MAKE) -C $(SIMDIR) waves $(SIM_VARS)
 
+iverilog_waves:
+	$(MAKE) -C $(SIMDIR) iverilog_waves $(SIM_VARS)
+
 multi_test:
 	$(MAKE) -C $(SIMDIR) multi_test $(SIM_VARS)
 
@@ -95,6 +98,7 @@ help:
 	@echo "   rtl_test RTLTOOL=verilator   Force Verilator lint"
 	@echo "   rtl_test RTLTOOL=iverilog    Force iverilog compile + smoke sim"
 	@echo "   rtl_check          Both Verilator lint AND iverilog sim"
+	@echo "   iverilog_waves     iverilog smoke sim + FST waveform (gtkwave rtl_smoke.fst)"
 	@echo "   formal_check       Verilator lint of rtl/axi4lite_formal_props.sv"
 	@echo ""
 	@echo " UVM simulations (requires Xcelium / Questa / VCS license):"
