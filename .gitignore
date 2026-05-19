@@ -18,6 +18,8 @@ ucli.key
 cov_report*
 obj_dir/
 *.vvp
+*.fst
+*.vcd
 *.so
 *.o
 dpi/dpiheader.h
