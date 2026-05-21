@@ -58,7 +58,15 @@ package axi4lite_env_pkg;
 
         rand proto_err_e inject_err;
 
-        // dist constraint: 60% none, 30% glitch, 10% corrupt
+        // dist constraint with explicit weights, not equal probability:
+        //   60% clean traffic, 40% perturbation split 3:1 between idle
+        //   glitches and strobe corruption. The clean-majority weighting is
+        //   deliberate — it keeps the bulk of the regression on the
+        //   functional path so the scoreboard can settle before the next
+        //   perturbation, while still hitting protocol-error coverpoints
+        //   frequently enough that one seed (200 txns) reaches them all.
+        //   `:=` distributes the weight across each value (vs `:/` which
+        //   spreads the weight across the range as a whole).
         constraint c_err_dist {
             inject_err dist {
                 ERR_NONE    := 60,

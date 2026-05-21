@@ -46,7 +46,12 @@ package axi4lite_agent_pkg;
         constraint c_strb_read    { access == UVM_READ  -> strb == 4'hF; }
         constraint c_delay        { inject_delay inside {[0:4]}; }
 
-        // solve access first so downstream constraints compose cleanly
+        // solve access first so downstream constraints compose cleanly.
+        // Without this, the solver may pick a (addr, strb) pair and only
+        // then choose access — then c_strb_read fires and the only valid
+        // strb is 4'hF, which biases the joint distribution away from the
+        // strb=4'h0..4'hF range we want for writes. Solving access first
+        // means strb is sampled from its full range when access==UVM_WRITE.
         constraint c_solve_order  { solve access before addr; solve access before strb; }
 
         function new(string name = "axi4lite_seq_item");
