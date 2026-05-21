@@ -73,7 +73,7 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
 .PHONY: all xcelium questa vcs \
         waves regression rand_regress \
         verilator_check iverilog_check iverilog_sim iverilog_waves \
-        formal_check multi_test \
+        formal_check tl_smoke tl_lint multi_test \
         cov_report clean help
 
 all: xcelium
@@ -194,6 +194,24 @@ formal_check:
 	@echo "Formal props lint: PASSED"
 
 # ==================================================================== #
+# TILELINK TL-UL BRIDGE                                                 #
+# ==================================================================== #
+# Verilator lint of the TL-UL → AXI4-Lite bridge
+tl_lint:
+	$(VERILATOR) $(VLT_FLAGS) ../rtl/tilelink_ul_to_axi4lite.sv
+	@echo "TL-UL bridge lint: PASSED"
+
+# iverilog compile + run of the TL-UL smoke TB
+tl_smoke:
+	$(IVERILOG) -g2012 -Wall \
+	    -o ../tl_smoke.vvp \
+	    ../rtl/axi4lite_slave.sv \
+	    ../rtl/tilelink_ul_to_axi4lite.sv \
+	    ../tb/top/tilelink_smoke_tb.sv
+	$(VVP) ../tl_smoke.vvp
+	@echo "TL-UL smoke: complete"
+
+# ==================================================================== #
 # CLEAN                                                                 #
 # ==================================================================== #
 clean:
@@ -202,6 +220,7 @@ clean:
 	rm -rf simv simv.daidir csrc DVEfiles ucli.key
 	rm -rf cov_report.html cov_report.xml
 	rm -f ../rtl_smoke.vvp ../rtl_smoke.fst rtl_smoke.vcd ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.o
+	rm -f ../tl_smoke.vvp tilelink_smoke.vcd ../tilelink_smoke.fst
 	rm -rf obj_dir  # verilator output
 
 # ==================================================================== #
@@ -227,6 +246,8 @@ help:
 	@echo "   iverilog_waves   Compile + run smoke TB with FST waveform dump"
 	@echo "   rtl_check        Both verilator + iverilog"
 	@echo "   formal_check     Verilator lint of formal props module"
+	@echo "   tl_lint          Verilator lint of TL-UL → AXI4-Lite bridge"
+	@echo "   tl_smoke         iverilog compile + run of TL-UL smoke TB"
 	@echo "   multi_test       §2.10 multi-initiator (arbiter + 2 agents)"
 	@echo ""
 	@echo " Variables:"

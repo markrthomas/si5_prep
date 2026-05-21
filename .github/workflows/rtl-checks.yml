@@ -18,5 +18,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y iverilog
 
-      - name: Run RTL smoke simulation
+      - name: AXI4-Lite RTL smoke
         run: make rtl_test RTLTOOL=iverilog
+
+      - name: TileLink TL-UL → AXI4-Lite smoke
+        run: make tl_smoke
