@@ -23,3 +23,9 @@ obj_dir/
 *.so
 *.o
 dpi/dpiheader.h
+
+# SymbiYosys work directories (created by sby)
+formal/axi4lite/
+formal/axi4lite_bmc/
+formal/axi4lite_cover/
+formal/axi4lite_prove/

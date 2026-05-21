@@ -35,7 +35,7 @@ SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT,$(if $($(v)),$(v)=$($(v))))
 
 .PHONY: all rtl_test rtl_check sim \
         regression rand_regress waves iverilog_waves \
-        formal_check tl_smoke tl_lint \
+        formal_check formal_prove formal_prove_all tl_smoke tl_lint \
         multi_test cov_report \
         clean help _no_rtl_tool
 
@@ -62,6 +62,13 @@ rtl_check:
 # ── Formal lint ─────────────────────────────────────────────────────────────
 formal_check:
 	$(MAKE) -C $(SIMDIR) formal_check $(SIM_VARS)
+
+# ── Formal proof (SymbiYosys / oss-cad-suite) ───────────────────────────────
+formal_prove:
+	$(MAKE) -C $(SIMDIR) formal_prove $(SIM_VARS)
+
+formal_prove_all:
+	$(MAKE) -C $(SIMDIR) formal_prove_all $(SIM_VARS)
 
 # ── TileLink TL-UL bridge ───────────────────────────────────────────────────
 tl_smoke:
@@ -108,6 +115,8 @@ help:
 	@echo "   rtl_check          Both Verilator lint AND iverilog sim"
 	@echo "   iverilog_waves     iverilog smoke sim + FST waveform (gtkwave rtl_smoke.fst)"
 	@echo "   formal_check       Verilator lint of rtl/axi4lite_formal_props.sv"
+	@echo "   formal_prove       SymbiYosys bmc + cover (oss-cad-suite required)"
+	@echo "   formal_prove_all   bmc + cover + k-induction (partial)"
 	@echo "   tl_smoke           iverilog compile + run of TL-UL → AXI4-Lite smoke TB"
 	@echo "   tl_lint            Verilator lint of TL-UL bridge"
 	@echo ""
