@@ -33,6 +33,9 @@ formal/tilelink/
 formal/tilelink_bmc/
 formal/tilelink_cover/
 formal/tilelink_prove/
+formal/arbiter/
+formal/arbiter_bmc/
+formal/arbiter_cover/
 
 # Verilator --binary work dirs for the TL-UL flow
 sim/obj_dir_tl/

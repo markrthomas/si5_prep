@@ -36,6 +36,7 @@ SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT,$(if $($(v)),$(v)=$($(v))))
 .PHONY: all rtl_test rtl_check sim \
         regression rand_regress waves iverilog_waves \
         formal_check formal_prove formal_prove_all \
+        arbiter_formal_bmc arbiter_formal_cover arbiter_formal_all \
         tl_smoke tl_smoke_vlt tl_lint tl_props_check \
         tl_formal_prove tl_formal_cover tl_formal_all \
         tl_uvm tl_uvm_regress \
@@ -72,6 +73,16 @@ formal_prove:
 
 formal_prove_all:
 	$(MAKE) -C $(SIMDIR) formal_prove_all $(SIM_VARS)
+
+# ── Arbiter fairness proof (SymbiYosys, bmc + cover) ────────────────────────
+arbiter_formal_bmc:
+	$(MAKE) -C $(SIMDIR) arbiter_formal_bmc $(SIM_VARS)
+
+arbiter_formal_cover:
+	$(MAKE) -C $(SIMDIR) arbiter_formal_cover $(SIM_VARS)
+
+arbiter_formal_all:
+	$(MAKE) -C $(SIMDIR) arbiter_formal_all $(SIM_VARS)
 
 # ── TileLink TL-UL bridge ───────────────────────────────────────────────────
 tl_smoke:
@@ -152,7 +163,8 @@ help:
 	@echo "   iverilog_waves     iverilog smoke sim + FST waveform (gtkwave rtl_smoke.fst)"
 	@echo "   formal_check       Verilator lint of rtl/axi4lite_formal_props.sv"
 	@echo "   formal_prove       SymbiYosys bmc + cover (oss-cad-suite required)"
-	@echo "   formal_prove_all   bmc + cover + k-induction (partial)"
+	@echo "   formal_prove_all   bmc + cover + k-induction (all passing)"
+	@echo "   arbiter_formal_all bmc + cover of arbiter fairness (no-starvation)"
 	@echo "   tl_smoke           iverilog compile + run of TL-UL → AXI4-Lite smoke TB"
 	@echo "   tl_smoke_vlt       Verilator --binary build + run of the same smoke TB"
 	@echo "   tl_lint            Verilator lint of TL-UL bridge"

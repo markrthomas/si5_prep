@@ -81,14 +81,28 @@ Pragmatic scoping: first prove induction on a `MAX_OUTSTANDING=1` build (the
 single-source variant), then generalise. Worth doing as a separate followup
 commit, not as part of doc updates.
 
-#### T1.5 Arbiter fairness
-`rtl/axi4lite_arbiter.sv` (§2.10) is round-robin. Add a no-starvation
-liveness property: every requester is granted within `N` cycles. Lives in a
-new `rtl/axi4lite_arbiter_props.sv` bound from a small `formal/arbiter.sby`.
-Probably bmc-only initially — proving liveness counter bounds by induction
-is its own exercise. Demonstrates fairness reasoning, which is a different
-flavour of formal property from the protocol-conformance ones already
-covered.
+#### T1.5 Arbiter fairness — ✓ DONE
+`rtl/axi4lite_arbiter_props.sv` bound into `axi4lite_arbiter`; bmc + cover
+under `formal/arbiter.sby`. Demonstrates a different flavour of formal
+property (fairness/no-starvation) from the protocol-conformance work in
+T1.2.
+
+- **Fairness counter per master** — increments while the master is
+  requesting (AW or AR valid) but `eff_grant` points to the other side;
+  resets on grant. The assertion bounds the counter at `FAIRNESS_BOUND=24`.
+- **Bounded-transaction-time assumption** — `busy_cnt < TRANSACTION_BOUND`
+  (16). Abstracts both slave latency and granted-master W-after-AW into a
+  single bound; without it a stalled slave could starve the other master
+  arbitrarily.
+- **Sanity invariants** — mutual exclusion on per-channel handshakes,
+  grant locked while busy, `eff_grant == grant` while busy.
+- **Cover points** — both-masters-contending, grant flips both directions,
+  non-trivial waits (`wait_cnt >= FAIRNESS_BOUND/2`). All 9 cover points
+  reached, confirming the assumptions don't vacuously model the arbiter.
+- **Targets** — `make arbiter_formal_all` (bmc + cover; ~3 s).
+- **Why bmc-only** — proving the fairness counter bound by k-induction
+  would need invariants tying `busy_cnt` and `m_wait_cnt` together across
+  the FSM-style arbiter state; left as a future exercise.
 
 #### T1.6 Register-content properties
 Today the scoreboard checks REG0/REG1 read-after-write and REG3 W1C+RC
@@ -153,7 +167,7 @@ not essays. Targets:
  9. CI wiring (smoke only)       ✓ done — tl_smoke + rtl_test in CI
 
 10. TL-UL k-induction            (T1.4 — meaningfully harder than AXI)
-11. Arbiter fairness             (T1.5 — new prop module + sby file)
+11. Arbiter fairness             ✓ done — commit forthcoming
 12. CI wiring (formal)           (T3 — needs oss-cad-suite in CI)
 ```
 

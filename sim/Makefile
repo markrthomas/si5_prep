@@ -74,6 +74,7 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
         waves regression rand_regress \
         verilator_check iverilog_check iverilog_sim iverilog_waves \
         formal_check formal_prove formal_prove_all \
+        arbiter_formal_bmc arbiter_formal_cover arbiter_formal_all \
         tl_smoke tl_smoke_vlt tl_lint tl_props_check \
         tl_formal_prove tl_formal_cover tl_formal_all \
         tl_uvm tl_uvm_regress \
@@ -205,6 +206,17 @@ formal_prove:
 formal_prove_all:
 	cd ../formal && sby -f axi4lite.sby
 
+# SymbiYosys: fairness/no-starvation proof on the round-robin arbiter.
+# bmc-only — liveness counter induction would be its own exercise.
+arbiter_formal_bmc:
+	cd ../formal && sby -f arbiter.sby bmc
+
+arbiter_formal_cover:
+	cd ../formal && sby -f arbiter.sby cover
+
+arbiter_formal_all:
+	cd ../formal && sby -f arbiter.sby
+
 # ==================================================================== #
 # TILELINK TL-UL BRIDGE                                                 #
 # ==================================================================== #
@@ -291,6 +303,7 @@ clean:
 	rm -rf obj_dir_tl xcelium_tl.d
 	rm -rf ../formal/tilelink_bmc ../formal/tilelink_cover ../formal/tilelink
 	rm -rf ../formal/axi4lite_prove ../formal/axi4lite_bmc ../formal/axi4lite_cover
+	rm -rf ../formal/arbiter_bmc ../formal/arbiter_cover
 	rm -rf obj_dir  # verilator output
 
 # ==================================================================== #
@@ -318,6 +331,7 @@ help:
 	@echo "   formal_check     Verilator lint of formal props module"
 	@echo "   formal_prove     SymbiYosys bmc + cover of formal props (passing)"
 	@echo "   formal_prove_all bmc + cover + k-induction (all passing)"
+	@echo "   arbiter_formal_all  bmc + cover of arbiter fairness (no-starvation)"
 	@echo "   tl_lint          Verilator lint of TL-UL → AXI4-Lite bridge"
 	@echo "   tl_smoke         iverilog compile + run of TL-UL smoke TB"
 	@echo "   multi_test       §2.10 multi-initiator (arbiter + 2 agents)"

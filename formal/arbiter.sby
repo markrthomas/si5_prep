@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------------------
+# Tasks (kept as comments — sby parses indented continuation lines under a
+# [tasks] entry as additional task names, which breaks on free-form prose):
+#
+#   bmc   — Bounded model checking. Validates fairness + sanity props along
+#           any 30-cycle trajectory from reset. Discharges:
+#             * per-master fairness counters never reach FAIRNESS_BOUND (24)
+#             * mutual exclusion (no two masters see a handshake at once)
+#             * grant locked while busy
+#             * eff_grant tracks grant while busy
+#   cover — Concrete witness traces for both-masters-active, grant flips,
+#           non-trivial wait scenarios. Confirms the fairness assumptions
+#           don't vacuously bound the model.
+#
+# Depth: 30 reaches a worst-case fairness scenario — one master starts
+# requesting at cycle 2, the other is mid-transaction (busy_cnt up to 15),
+# arbitration switches at cycle ~18, fairness counter peaks at ~17. Plus
+# slack for the cover witnesses.
+# ---------------------------------------------------------------------------
+[tasks]
+bmc
+cover
+
+[options]
+bmc:    mode bmc
+bmc:    depth 30
+cover:  mode cover
+cover:  depth 30
+        multiclock off
+
+[engines]
+smtbmc bitwuzla
+
+# yosys-slang frontend — same rationale as axi4lite.sby / tilelink.sby.
+[script]
+plugin -i slang
+read_slang --top axi4lite_arbiter --compat-mode \
+    axi4lite_arbiter.sv \
+    axi4lite_arbiter_props.sv \
+    arbiter_bind_yosys.sv
+prep -top axi4lite_arbiter
+
+[files]
+../rtl/axi4lite_arbiter.sv
+../rtl/axi4lite_arbiter_props.sv
+arbiter_bind_yosys.sv
