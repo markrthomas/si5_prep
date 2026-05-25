@@ -1,17 +1,25 @@
+# ---------------------------------------------------------------------------
+# Tasks (kept as comments — sby parses indented continuation lines under a
+# [tasks] entry as additional task names, which breaks on free-form prose):
+#
+#   bmc   — Bounded model checking. Discharges asserts/assumes/covers along
+#           any reachable trajectory from reset, up to `depth` cycles.
+#   cover — Reachability witnesses for each cover() point in
+#           tilelink_ul_props.
+# ---------------------------------------------------------------------------
 [tasks]
-bmc       Bounded model checking — discharges asserts/assumes/covers along
-          any reachable trajectory from reset, up to `depth` cycles.
-cover     Reachability witnesses for each cover() point in tilelink_ul_props.
+bmc
+cover
 
 # ---------------------------------------------------------------------------
 # Scope:
-#   The TL-UL bridge has substantially more state than the AXI4-Lite slave
-#   (request + response FIFOs of MAX_OUTSTANDING entries each, the issuer
-#   FSM, and counters). We run bmc and cover; full k-induction is out of
-#   scope for the same reason as the AXI proof — the bridge stores
-#   payload-shaped state that the spec-level properties don't reference
-#   directly, and tightening invariants enough for induction is more work
-#   than the interview-relevance of the result.
+#   bmc + cover today. k-induction is tracked as SIFIVE_PLAN.md T1.4 — the
+#   bridge has substantially more state than the AXI4-Lite slave (request +
+#   response FIFOs of MAX_OUTSTANDING entries each, plus per-source response
+#   routing), so the strengthening invariants needed for induction are an
+#   order of magnitude bigger than the AXI yosys proof (which now passes —
+#   see formal/axi4lite.sby + rtl/axi4lite_yosys_props.sv). Pragmatic
+#   sequencing: prove induction on MAX_OUTSTANDING=1 first, then generalise.
 #
 # depth:
 #   tilelink_ul_props uses TIMEOUT=64 for slave/master liveness and

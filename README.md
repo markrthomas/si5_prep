@@ -128,6 +128,7 @@ sim/
 | SVA liveness (`\|-> ##[m:n]`) | `axi4lite_slave_sva.sv` (§2.7.1–§2.7.3) |
 | SVA FSM state-machine props | `axi4lite_slave_sva.sv` (§2.7.2: WS/RS state checks) |
 | SVA `assume` + formal module | `axi4lite_formal_props.sv` (JasperGold/VC Formal) |
+| SymbiYosys k-induction (passing) | `axi4lite_yosys_props.sv` + `formal/axi4lite.sby` — bmc/cover/prove via yosys-slang |
 | DPI-C                  | `dpi/axi4lite_dpi.c` + `tb_top.sv` imports   |
 | Clocking blocks        | `axi4lite_if.sv` (driver_cb / monitor_cb)    |
 | Interface task         | `rst_if.sv` (`assert_reset`, `glitch_reset`) |
@@ -185,6 +186,8 @@ make verilator_check          # Verilator lint
 make iverilog_sim             # iverilog compile + run smoke TB
 make rtl_check                # both
 make formal_check             # Verilator lint of axi4lite_formal_props.sv
+make formal_prove             # SymbiYosys bmc + cover (fast)
+make formal_prove_all         # bmc + cover + k-induction (all passing, ~15s)
 
 # Multi-initiator test (§2.10 — arbiter + two active agents)
 make multi_test

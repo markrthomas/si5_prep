@@ -37,18 +37,64 @@ Why not a full UVM agent? The existing UVM env is complete; bolting a second
 protocol agent into it would be a much larger lift with marginal incremental
 demo value over the smoke TB.
 
-### T1.2 Real formal flow (not just lint)
-Today `make formal_check` runs Verilator lint on `axi4lite_formal_props.sv`.
-That's table stakes. Upgrade to actual bounded model checking:
+### T1.2 Real formal flow (not just lint) — ✓ DONE (commit a0c9e4d)
+`make formal_check` still runs Verilator lint on `axi4lite_formal_props.sv`
+(the JasperGold/VC Formal target). `make formal_prove` / `formal_prove_all`
+now run real model checking through SymbiYosys + yosys-slang, against a
+separate property module `rtl/axi4lite_yosys_props.sv`.
 
-- **`formal/axi4lite.sby`** — SymbiYosys config running `prove` mode on the
-  existing formal property module. Document chosen induction depth and why.
-- **`make formal_prove`** — top-level target invoking sby.
-- Properties already have `assume` (master obligations) / `assert` (DUT
-  obligations). Verify they actually prove and surface any holes.
+- **Why two property modules.** yosys-slang only accepts the immediate-assert
+  SVA subset and chokes on `property`/`assert property`/most concurrent SVA
+  in `axi4lite_formal_props.sv`. The yosys-flavoured module restates the
+  same intent in clocked `always_ff` blocks with `assume`/`assert`. The
+  JasperGold module is still the right artifact for that toolchain — it's
+  not redundant, it's tool-specific.
+- **`formal/axi4lite.sby`** — three tasks: `bmc` (depth 20), `cover`
+  (depth 20), `prove` (k-induction). Depth 20 clears the bounded-liveness
+  horizons (TIMEOUT=32, PERF_BOUND=8). All three pass in ~5 s each.
+- **k-induction strengthening.** The DUT doesn't expose enough state for
+  spec-only properties to be inductive. The yosys property module adds
+  per-FSM-state invariants (awready/wready/bvalid/rvalid per state),
+  ghost-address ties (q_wr_addr ↔ wr_addr_lat in WS_AW),
+  handshake-seen-flag ties (aw_seen/w_seen per state), and perf-counter
+  pinning (wr_perf_active ⇒ WS_RESP ∧ cnt==0). Comment blocks at the
+  assertion sites document why each ladder rung is needed.
 
-oss-cad-suite is installed (`yosys`, `sby` confirmed at `/home/markt/oss-cad-suite/bin/`),
+oss-cad-suite is installed (`yosys`, `sby` at `/home/markt/oss-cad-suite/bin/`),
 so this runs locally with no license dependency.
+
+### Tier 1 follow-ups (unlocked by T1.2)
+
+#### T1.4 TL-UL bridge k-induction
+`formal/tilelink.sby` currently runs bmc + cover only. With AXI k-induction
+working, the original deferral ("same reason as the AXI proof") no longer
+holds. The lift is real, though — the bridge has request/response FIFOs of
+`MAX_OUTSTANDING` entries and per-source response routing, so the
+strengthening invariants are an order of magnitude larger than AXI:
+
+- Tie FIFO occupancy to issuer-FSM state.
+- Tie the outstanding-source bitmap to the contents of the response FIFO.
+- Tie the issuer's in-flight transaction shape (AW/W beat ordering) to the
+  bridge's A-channel queue.
+
+Pragmatic scoping: first prove induction on a `MAX_OUTSTANDING=1` build (the
+single-source variant), then generalise. Worth doing as a separate followup
+commit, not as part of doc updates.
+
+#### T1.5 Arbiter fairness
+`rtl/axi4lite_arbiter.sv` (§2.10) is round-robin. Add a no-starvation
+liveness property: every requester is granted within `N` cycles. Lives in a
+new `rtl/axi4lite_arbiter_props.sv` bound from a small `formal/arbiter.sby`.
+Probably bmc-only initially — proving liveness counter bounds by induction
+is its own exercise. Demonstrates fairness reasoning, which is a different
+flavour of formal property from the protocol-conformance ones already
+covered.
+
+#### T1.6 Register-content properties
+Today the scoreboard checks REG0/REG1 read-after-write and REG3 W1C+RC
+semantics. Lifting those into the yosys property module makes them
+tool-independent silicon-level checks. Lower priority: simulation coverage
+is good and the formal version mostly demonstrates breadth.
 
 ### T1.3 RISC-V verification methodology notes
 **`RISCV_DV_NOTES.md`** — one-pager on the RISC-V DV ecosystem:
@@ -87,25 +133,32 @@ not essays. Targets:
 ## Tier 3 — Hygiene (do alongside, not as a phase)
 
 - Delete `rtl/.axi4lite_slave_sva.sv.swp` (stale, pid 27765 long gone).
-- Wire `make tl_smoke` and `make formal_prove` into
-  `.github/workflows/rtl-checks.yml`.
+- Wire formal into `.github/workflows/rtl-checks.yml`:
+  - `make formal_prove_all` (~15 s; bmc + cover + k-induction).
+  - `make tl_formal_all` (~10 s; bmc + cover only until T1.4 lands).
+  - The real lift is installing/caching oss-cad-suite in CI — the Makefile
+    glue is already done. `tl_smoke` is already in CI.
 
 ## Execution order
 
 ```
-1. plan doc + cleanup           [this commit]
-2. TileLink notes               [docs first; informs RTL naming]
-3. TL-UL bridge RTL + interface
-4. TL-UL smoke TB + Makefile
-5. SymbiYosys formal flow
-6. RISC-V notes
-7. Bug chronicles
-8. Coverage narrative + constraint comments
-9. CI wiring
+ 1. plan doc + cleanup           ✓ done
+ 2. TileLink notes               ✓ done
+ 3. TL-UL bridge RTL + interface ✓ done
+ 4. TL-UL smoke TB + Makefile    ✓ done
+ 5. SymbiYosys formal flow       ✓ done (bmc/cover/prove all pass — commit a0c9e4d)
+ 6. RISC-V notes                 ✓ done
+ 7. Bug chronicles               ✓ done
+ 8. Coverage narrative + constraint comments  ✓ done
+ 9. CI wiring (smoke only)       ✓ done — tl_smoke + rtl_test in CI
+
+10. TL-UL k-induction            (T1.4 — meaningfully harder than AXI)
+11. Arbiter fairness             (T1.5 — new prop module + sby file)
+12. CI wiring (formal)           (T3 — needs oss-cad-suite in CI)
 ```
 
-Each step is one commit. Steps 2–5 are the SiFive-differentiating ones; if
-time runs out, 6–9 are still valuable but shed-able.
+Steps 1–9 form the deliverable "story." Steps 10–12 are the follow-ups
+unlocked by step 5 landing; each is a separately commitable unit.
 
 ## Out of scope (deliberate)
 
