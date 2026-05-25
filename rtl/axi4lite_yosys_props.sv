@@ -39,7 +39,12 @@ module axi4lite_yosys_props #(
     input logic                rvalid,
     input logic                rready,
     input logic [1:0]          wr_state,
-    input logic                rd_state
+    input logic                rd_state,
+    // DUT-internal latch (bound from axi4lite_slave.wr_addr_lat). Required
+    // for k-induction: the WS_AW→WS_RESP transition computes bresp from
+    // this signal, and the strengthening invariants below tie it to the
+    // ghost q_wr_addr.
+    input logic [ADDR_W-1:0]   wr_addr_lat
 );
 
     // FSM state encodings (must match axi4lite_slave.sv)
@@ -169,18 +174,72 @@ module axi4lite_yosys_props #(
             // rdata stability while rvalid held without rready.
             if ($past(rvalid) && !$past(rready)) assert (rdata == $past(rdata));
 
-            // In-range addresses must return OKAY. Use latched addr.
-            // NOTE: These two properties hold in BMC but require stronger
-            // ghost-state invariants for k-induction (the DUT doesn't
-            // independently store the address that produced bresp/rresp,
-            // so induction allows arbitrary inconsistent ghost states).
-            // Kept here because the BMC pass is the relevant result; full
-            // induction would require an invariant like "rd_state==RS_DATA
-            // ⇒ (rresp matches the encoding of q_rd_addr at the AR fire)".
+            // In-range addresses must return OKAY (user-visible spec).
+            // These are subsumed by the strengthening invariants below but
+            // kept here to document the actual specification.
             if (bvalid && bready && q_wr_addr_v && q_wr_addr[ADDR_W-1:4] == '0)
                 assert (bresp == 2'b00);
             if (rvalid && rready && q_rd_addr_v && q_rd_addr[ADDR_W-1:4] == '0)
                 assert (rresp == 2'b00);
+
+            // ------------------------------------------------------------
+            // k-induction strengthening — per-FSM-state invariants.
+            //
+            // Induction admits arbitrary inductive starting states; without
+            // explicit FSM-tied invariants the SMT solver constructs
+            // unreachable combinations (e.g. RS_DATA with arready=1, or
+            // WS_RESP with bresp=SLVERR while q_wr_addr is in-range). The
+            // case blocks below enumerate the reachable shape of each FSM
+            // state so each output and ghost has exactly one consistent
+            // value per state.
+            //
+            // For WS_AW the ghost q_wr_addr is tied to the DUT-internal
+            // wr_addr_lat: bresp is computed from wr_addr_lat on the
+            // WS_AW→WS_RESP transition, so without this tie induction
+            // could pick q_wr_addr inconsistent with the bresp that follows.
+            // ------------------------------------------------------------
+            case (wr_state)
+                WS_IDLE: begin
+                    assert ( awready);
+                    assert ( wready);
+                    assert (!bvalid);
+                    assert (!q_wr_addr_v);
+                end
+                WS_AW: begin
+                    assert (!awready);
+                    assert ( wready);
+                    assert (!bvalid);
+                    assert ( q_wr_addr_v);
+                    assert ( q_wr_addr == wr_addr_lat);
+                end
+                WS_W: begin
+                    assert ( awready);
+                    assert (!wready);
+                    assert (!bvalid);
+                    assert (!q_wr_addr_v);
+                end
+                WS_RESP: begin
+                    assert (!awready);
+                    assert (!wready);
+                    assert ( bvalid);
+                    assert ( q_wr_addr_v);
+                    if (q_wr_addr[ADDR_W-1:4] == '0) assert (bresp == 2'b00);
+                    else                              assert (bresp == 2'b10);
+                end
+                default: assert (1'b0);  // unreachable encoding
+            endcase
+
+            if (rd_state == 1'b0) begin  // RS_IDLE
+                assert ( arready);
+                assert (!rvalid);
+                assert (!q_rd_addr_v);
+            end else begin               // RS_DATA
+                assert (!arready);
+                assert ( rvalid);
+                assert ( q_rd_addr_v);
+                if (q_rd_addr[ADDR_W-1:4] == '0) assert (rresp == 2'b00);
+                else                              assert (rresp == 2'b10);
+            end
 
             // FSM invariants: bvalid only inside WS_RESP, rvalid only inside RS_DATA.
             if (bvalid) assert (wr_state == WS_RESP);
@@ -270,6 +329,36 @@ module axi4lite_yosys_props #(
         if (past_valid && aresetn) begin
             if (wr_perf_active) assert (wr_perf_cnt < PERF_BOUND);
             if (rd_perf_active) assert (rd_perf_cnt < PERF_BOUND);
+
+            // ------------------------------------------------------------
+            // k-induction strengthening — perf-counter and handshake-seen
+            // invariants. Without these, induction admits states like
+            // (wr_perf_active=1, wr_perf_cnt=PERF_BOUND-1, wr_state=WS_IDLE)
+            // that have no reachable preimage. The ties below pin
+            // wr_perf_active to the single cycle when WS_RESP is first
+            // entered (bvalid is registered high; the next cycle the
+            // bvalid-branch clears wr_perf_active), and aw_seen/w_seen to
+            // their FSM-implied values so wr_perf_start can only fire on
+            // transitions that the FSM actually makes to WS_RESP.
+            // ------------------------------------------------------------
+            case (wr_state)
+                WS_IDLE: begin assert (!aw_seen); assert (!w_seen); end
+                WS_AW:   begin assert ( aw_seen); assert (!w_seen); end
+                WS_W:    begin assert (!aw_seen); assert ( w_seen); end
+                WS_RESP: begin assert (aw_seen == w_seen); end
+                default: ;
+            endcase
+
+            if (wr_perf_active) begin
+                assert (wr_state == WS_RESP);
+                assert (bvalid);
+                assert (wr_perf_cnt == '0);
+            end
+            if (rd_perf_active) begin
+                assert (rd_state == RS_DATA);
+                assert (rvalid);
+                assert (rd_perf_cnt == '0);
+            end
         end
     end
 

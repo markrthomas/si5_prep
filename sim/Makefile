@@ -197,8 +197,8 @@ formal_check:
 	@echo "Formal props lint: PASSED"
 
 # SymbiYosys (oss-cad-suite: sby + yosys + slang).
-#   formal_prove      — bmc + cover (passing flows)
-#   formal_prove_all  — also runs `prove` (k-induction; partial)
+#   formal_prove      — bmc + cover (fast)
+#   formal_prove_all  — also runs `prove` (k-induction; passes)
 formal_prove:
 	cd ../formal && sby -f axi4lite.sby bmc cover
 
@@ -317,7 +317,7 @@ help:
 	@echo "   rtl_check        Both verilator + iverilog"
 	@echo "   formal_check     Verilator lint of formal props module"
 	@echo "   formal_prove     SymbiYosys bmc + cover of formal props (passing)"
-	@echo "   formal_prove_all bmc + cover + k-induction (partial — see formal/axi4lite.sby)"
+	@echo "   formal_prove_all bmc + cover + k-induction (all passing)"
 	@echo "   tl_lint          Verilator lint of TL-UL → AXI4-Lite bridge"
 	@echo "   tl_smoke         iverilog compile + run of TL-UL smoke TB"
 	@echo "   multi_test       §2.10 multi-initiator (arbiter + 2 agents)"

@@ -43,7 +43,7 @@ Two largely independent verification stacks live side-by-side. They share the AX
 - **Property modules** are split by tool:
   - `axi4lite_slave_sva.sv` — bound via `tb_top` for simulation.
   - `axi4lite_formal_props.sv` — JasperGold/VC Formal target (`assume` + `assert`); lint-only via `make formal_check`.
-  - `axi4lite_yosys_props.sv` + `formal/axi4lite_bind_yosys.sv` — SymbiYosys / yosys-slang target (immediate-assert subset only). The `prove` task is partial; bmc + cover pass.
+  - `axi4lite_yosys_props.sv` + `formal/axi4lite_bind_yosys.sv` — SymbiYosys / yosys-slang target (immediate-assert subset only). All three tasks (bmc, cover, prove) pass; `prove` is full k-induction.
 - **TB** `tb/` is canonical UVM hierarchy: `cfg → agents → ral → env (sb + env + multi_env) → sequences → tests`. Tops:
   - `tb_top.sv` — single-agent, SVA bind, DPI import, config_db wiring.
   - `tb_top_multi.sv` — §2.10 multi-initiator: two agents + round-robin `axi4lite_arbiter` + passive monitor (uses `xrun_multi.f`).

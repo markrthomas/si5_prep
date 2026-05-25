@@ -1,28 +1,23 @@
+# ---------------------------------------------------------------------------
+# Tasks (descriptions are kept here as comments — sby parses anything after
+# a task name on its [tasks] line as regex-matched tags, which breaks on
+# punctuation like `()`, `—`, etc.):
+#
+#   bmc   — Bounded model checking at depth 20. Discharges all assert /
+#           assume / cover points along any 20-cycle trajectory from reset.
+#   cover — Concrete witness trace per cover() point. Confirms property
+#           module reachability assumptions are satisfiable.
+#   prove — k-induction. Base case is BMC; inductive step shows that if all
+#           properties held for k cycles they hold for cycle k+1.
+#
+# Depth note: TIMEOUT (master liveness assumption) is 32; PERF_BOUND is 8.
+# Depth 20 exercises all reachable scenarios within the bounded liveness /
+# perf horizons.
+# ---------------------------------------------------------------------------
 [tasks]
-bmc       Bounded model checking — proves no counter-example up to `depth` cycles
-cover     Reachability witnesses for all cover() points
-prove     k-induction proof (currently partial — see notes below)
-
-# ---------------------------------------------------------------------------
-# bmc   — Full BMC at depth 20. Discharges all assert/assume/cover points
-#         along any 20-cycle trajectory from a reset state. Passes today.
-#
-# cover — Finds a concrete witness trace for each cover() point. Useful for
-#         confirming the property module's reachability assumptions are
-#         actually satisfiable. Passes today (9/9 cover points reached).
-#
-# prove — k-induction. Base case is BMC (already passing); inductive step
-#         tries to show that if all properties held for k cycles, they hold
-#         for cycle k+1. CURRENTLY PARTIAL: the OKAY-response properties
-#         require a ghost-state invariant tying q_wr_addr/q_rd_addr to
-#         bresp/rresp, which the DUT does not expose. Documented at the
-#         assertion site in axi4lite_yosys_props.sv. The other properties
-#         (stability, FSM, perf-bound, liveness) induct cleanly.
-#
-# depth — TIMEOUT (master liveness assumption) is 32; PERF_BOUND is 8. A
-#         depth of 20 is enough to exercise all reachable scenarios within
-#         the bounded liveness/perf horizons.
-# ---------------------------------------------------------------------------
+bmc
+cover
+prove
 
 [options]
 bmc:    mode bmc
