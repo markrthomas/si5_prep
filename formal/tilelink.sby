@@ -1,0 +1,46 @@
+[tasks]
+bmc       Bounded model checking — discharges asserts/assumes/covers along
+          any reachable trajectory from reset, up to `depth` cycles.
+cover     Reachability witnesses for each cover() point in tilelink_ul_props.
+
+# ---------------------------------------------------------------------------
+# Scope:
+#   The TL-UL bridge has substantially more state than the AXI4-Lite slave
+#   (request + response FIFOs of MAX_OUTSTANDING entries each, the issuer
+#   FSM, and counters). We run bmc and cover; full k-induction is out of
+#   scope for the same reason as the AXI proof — the bridge stores
+#   payload-shaped state that the spec-level properties don't reference
+#   directly, and tightening invariants enough for induction is more work
+#   than the interview-relevance of the result.
+#
+# depth:
+#   tilelink_ul_props uses TIMEOUT=64 for slave/master liveness and
+#   PERF_BOUND=32 for the per-transaction A→D liveness window. A depth of
+#   ~40 reaches: A_fire → req FIFO → issuer (≤8 states) → resp FIFO →
+#   D_fire, plus enough slack to cover backpressure scenarios.
+# ---------------------------------------------------------------------------
+
+[options]
+bmc:    mode bmc
+bmc:    depth 40
+cover:  mode cover
+cover:  depth 40
+        multiclock off
+
+[engines]
+smtbmc bitwuzla
+
+# yosys-slang frontend (same rationale as the AXI proof — handles bind,
+# packed unions, enums, always_ff, and immediate-assert subset).
+[script]
+plugin -i slang
+read_slang --top tilelink_ul_to_axi4lite --compat-mode \
+    tilelink_ul_to_axi4lite.sv \
+    tilelink_ul_props.sv \
+    tilelink_bind_yosys.sv
+prep -top tilelink_ul_to_axi4lite
+
+[files]
+../rtl/tilelink_ul_to_axi4lite.sv
+../rtl/tilelink_ul_props.sv
+tilelink_bind_yosys.sv

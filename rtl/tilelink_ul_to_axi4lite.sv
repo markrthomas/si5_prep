@@ -4,24 +4,46 @@
 // AXI4-Lite master port. Drives the existing axi4lite_slave in this repo
 // so the same RTL can be exercised through either protocol.
 //
-// Scope:
-//   - Single outstanding transaction (a_ready deasserts until D handshake).
-//     Adequate for TL-UL and keeps the FSM and verification surface small;
-//     the source field is therefore informational only (echoed on D).
-//   - PutFullData (opcode 0), PutPartialData (opcode 1), Get (opcode 4).
-//   - d_denied is driven from AXI bresp/rresp (any non-OKAY → denied).
+// Pipelining:
+//   MAX_OUTSTANDING parameter (default 2) caps the number of TL transactions
+//   accepted on channel A before a corresponding D response is consumed.
+//   AXI4-Lite itself is single-outstanding (one AW/W/B group and one AR/R
+//   group at a time), so the bridge serializes AXI internally; the pipeline
+//   buys overlap between TL A acceptance, AXI processing, and D delivery.
+//
+//   Per TL-1.8.1, responses for transactions sharing an a_source must come
+//   back in issue order; transactions with different sources may reorder.
+//   Because AXI4-Lite completes in issue order, a FIFO response queue
+//   trivially satisfies both: same-source is in-order, different-source
+//   is also in-order (a stricter superset that the spec permits).
+//
+// Supported opcodes (channel A):
+//   - PutFullData    (opcode 0)
+//   - PutPartialData (opcode 1)
+//   - Get            (opcode 4)
+// Unsupported opcodes are flagged pre-AXI and return AccessAck with
+// d_denied=1 (no AXI traffic generated). a_param must be 0 on TL-UL;
+// non-zero a_param also produces d_denied=1.
+//
+// a_size legality:
+//   The bus is DATA_W bits wide; the maximum legal a_size is log2(DATA_W/8).
+//   Requests with a_size larger than this are flagged pre-AXI as denied.
+//
+// Address alignment:
+//   TL-UL requires a_address aligned to (1<<a_size). Misaligned requests
+//   are flagged pre-AXI as denied.
 //
 // Not modeled (deliberate):
-//   - Multiple outstanding requests / source-indexed response routing.
-//   - TL-UH burst (a_size > log2(DATA_W/8)).
+//   - TL-UH burst (a beat carrying > DATA_W bits).
 //   - TL-C channels B/C/E (probe / release / grant-ack).
 //   - a_corrupt / d_corrupt (TL-UH+).
 module tilelink_ul_to_axi4lite #(
-    parameter int ADDR_W   = 32,
-    parameter int DATA_W   = 32,
-    parameter int TL_SRC_W = 4,
-    parameter int TL_SNK_W = 1,
-    parameter int TL_SZ_W  = 3
+    parameter int ADDR_W          = 32,
+    parameter int DATA_W          = 32,
+    parameter int TL_SRC_W        = 4,
+    parameter int TL_SNK_W        = 1,
+    parameter int TL_SZ_W         = 3,
+    parameter int MAX_OUTSTANDING = 2
 )(
     input  logic                    clk,
     input  logic                    rst_n,
@@ -30,7 +52,7 @@ module tilelink_ul_to_axi4lite #(
     input  logic                    a_valid,
     output logic                    a_ready,
     input  logic [2:0]              a_opcode,
-    input  logic [2:0]              a_param,    // unused (must be 0 on TL-UL)
+    input  logic [2:0]              a_param,    // must be 0 on TL-UL
     input  logic [TL_SZ_W-1:0]      a_size,
     input  logic [TL_SRC_W-1:0]     a_source,
     input  logic [ADDR_W-1:0]       a_address,
@@ -82,130 +104,308 @@ module tilelink_ul_to_axi4lite #(
     localparam logic [2:0] TL_OP_ACCESS_ACK      = 3'd0;
     localparam logic [2:0] TL_OP_ACCESS_ACK_DATA = 3'd1;
 
+    localparam int STRB_W = DATA_W/8;
+    localparam int MAX_SZ = $clog2(STRB_W); // 32-bit bus → 2
+
+    // Counter / pointer widths
+    localparam int CNT_W = $clog2(MAX_OUTSTANDING+1);
+    localparam int PTR_W = (MAX_OUTSTANDING <= 1) ? 1 : $clog2(MAX_OUTSTANDING);
+    localparam logic [PTR_W-1:0] PTR_LAST = PTR_W'(MAX_OUTSTANDING - 1);
+
+    // ------------------------------------------------------------------
+    // Request / response queues.
+    //
+    // Stored as per-field unpacked arrays rather than struct-arrays:
+    // iverilog -g2012 cannot index a packed-struct unpacked array on a
+    // non-constant select. Flat arrays are equivalent at synthesis and
+    // keep the model portable between iverilog, Verilator, and Yosys.
+    //
+    // pre_denied is computed at A acceptance and short-circuits the AXI
+    // path: when set, the issuer skips AXI traffic and emits AccessAck
+    // with d_denied=1.
+    // ------------------------------------------------------------------
+    logic                  req_pre_denied [MAX_OUTSTANDING];
+    logic [2:0]            req_opcode     [MAX_OUTSTANDING];
+    logic [TL_SRC_W-1:0]   req_source     [MAX_OUTSTANDING];
+    logic [TL_SZ_W-1:0]    req_size       [MAX_OUTSTANDING];
+    logic [ADDR_W-1:0]     req_address    [MAX_OUTSTANDING];
+    logic [STRB_W-1:0]     req_mask       [MAX_OUTSTANDING];
+    logic [DATA_W-1:0]     req_data       [MAX_OUTSTANDING];
+
+    logic                  resp_is_get    [MAX_OUTSTANDING];
+    logic [TL_SRC_W-1:0]   resp_source    [MAX_OUTSTANDING];
+    logic [TL_SZ_W-1:0]    resp_size      [MAX_OUTSTANDING];
+    logic [DATA_W-1:0]     resp_data      [MAX_OUTSTANDING];
+    logic                  resp_denied    [MAX_OUTSTANDING];
+
+    logic [PTR_W-1:0]        req_wr_ptr,  req_rd_ptr;
+    logic [PTR_W-1:0]        resp_wr_ptr, resp_rd_ptr;
+    logic [CNT_W-1:0]        req_count;
+    logic [CNT_W-1:0]        resp_count;
+
+    // n_inflight: TL transactions accepted on A but not yet retired on D.
+    // Equals req_count + (issuer_busy ? 1 : 0) + resp_count. Tracked as a
+    // dedicated counter to make the a_ready gate cheap and the formal
+    // bound assertion simple (n_inflight <= MAX_OUTSTANDING).
+    logic [CNT_W-1:0]        n_inflight;
+
+    wire req_full   = (req_count  == MAX_OUTSTANDING[CNT_W-1:0]);
+    wire req_empty  = (req_count  == '0);
+    wire resp_full  = (resp_count == MAX_OUTSTANDING[CNT_W-1:0]);
+    wire resp_empty = (resp_count == '0);
+
+    // ------------------------------------------------------------------
+    // Channel A acceptance — push into request FIFO.
+    //
+    // Pre-denial covers four cases (compute once at acceptance so the
+    // issuer/SVA can rely on a single denied flag):
+    //   1. unsupported opcode (anything other than PutFull/PutPartial/Get)
+    //   2. a_param != 0 (reserved on TL-UL)
+    //   3. a_size > MAX_SZ (would require burst, which TL-UL forbids)
+    //   4. a_address not aligned to (1<<a_size)
+    // ------------------------------------------------------------------
+    wire op_legal = (a_opcode == TL_OP_PUT_FULL) ||
+                    (a_opcode == TL_OP_PUT_PARTIAL) ||
+                    (a_opcode == TL_OP_GET);
+    wire size_legal = (a_size <= MAX_SZ[TL_SZ_W-1:0]);
+    // alignment: low a_size bits of address must be zero.
+    // For a_size > MAX_SZ the size_legal check fires first, so we can
+    // safely compute alignment against the smaller of a_size and ADDR_W.
+    wire [ADDR_W-1:0] align_mask = ({{(ADDR_W-1){1'b0}}, 1'b1} << a_size) - 1'b1;
+    wire addr_aligned = ((a_address & align_mask) == '0);
+    wire param_legal  = (a_param == 3'd0);
+
+    wire a_pre_denied = !(op_legal && size_legal && addr_aligned && param_legal);
+
+    wire a_fire = a_valid && a_ready;
+
+    assign a_ready = (n_inflight < MAX_OUTSTANDING[CNT_W-1:0]) && !req_full;
+
+    // ------------------------------------------------------------------
+    // AXI issuer FSM
+    // Pops the head of req_fifo, runs AW+W+B or AR+R against AXI4-Lite,
+    // pushes a tl_resp_t into resp_fifo. Skips AXI when pre_denied.
+    // ------------------------------------------------------------------
     typedef enum logic [2:0] {
-        S_IDLE,     // accept channel A
-        S_AW,       // AXI AW handshake pending
-        S_W,        // AXI W handshake pending
-        S_AW_W,     // both AW and W pending (issued together)
-        S_B_WAIT,   // waiting for AXI B response
-        S_AR,       // AXI AR handshake pending
-        S_R_WAIT,   // waiting for AXI R response
-        S_D_RESP    // driving D back to TL master
-    } state_e;
+        I_IDLE,
+        I_AW_W,
+        I_AW,
+        I_W,
+        I_B_WAIT,
+        I_AR,
+        I_R_WAIT,
+        I_PUSH_RESP
+    } issuer_state_e;
 
-    state_e                  state, next_state;
+    issuer_state_e iss_state, iss_next;
 
-    // Latched request fields (captured at A handshake)
-    logic [2:0]              q_opcode;
-    logic [TL_SRC_W-1:0]     q_source;
-    logic [TL_SZ_W-1:0]      q_size;
-    logic [ADDR_W-1:0]       q_address;
-    logic [DATA_W/8-1:0]     q_mask;
-    logic [DATA_W-1:0]       q_data;
+    // Current request being issued — single-instance registers (not arrays),
+    // so iverilog has no trouble with selects on them.
+    logic                  cur_pre_denied;
+    logic [2:0]            cur_opcode;
+    logic [TL_SRC_W-1:0]   cur_source;
+    logic [TL_SZ_W-1:0]    cur_size;
+    logic [ADDR_W-1:0]     cur_address;
+    logic [STRB_W-1:0]     cur_mask;
+    logic [DATA_W-1:0]     cur_data;
 
-    // Latched response fields (captured at AXI B/R handshake)
-    logic                    q_denied;
-    logic [DATA_W-1:0]       q_rdata;
+    logic [1:0]            cur_bresp;
+    logic [DATA_W-1:0]     cur_rdata;
+    logic [1:0]            cur_rresp;
+    logic                  cur_denied;
 
-    wire is_get = (q_opcode == TL_OP_GET);
+    wire iss_busy   = (iss_state != I_IDLE);
+    wire cur_is_get = (cur_opcode == TL_OP_GET);
 
-    // ---- Next-state ----
+    // Pop request when transitioning out of IDLE.
+    wire req_pop = (iss_state == I_IDLE) && !req_empty && !resp_full;
+
+    // Head-of-queue projections for the issuer next-state logic.
+    wire        head_pre_denied = req_pre_denied[req_rd_ptr];
+    wire [2:0]  head_opcode     = req_opcode[req_rd_ptr];
+
+    // ---- Issuer next-state ----
     always_comb begin
-        next_state = state;
-        case (state)
-            S_IDLE: if (a_valid) begin
-                // Decode at acceptance.
-                unique case (a_opcode)
-                    TL_OP_PUT_FULL,
-                    TL_OP_PUT_PARTIAL: next_state = S_AW_W;
-                    TL_OP_GET:         next_state = S_AR;
-                    default:           next_state = S_D_RESP; // unsupported → denied
-                endcase
+        iss_next = iss_state;
+        case (iss_state)
+            I_IDLE: if (!req_empty && !resp_full) begin
+                if (head_pre_denied) begin
+                    iss_next = I_PUSH_RESP;
+                end else begin
+                    unique case (head_opcode)
+                        TL_OP_PUT_FULL,
+                        TL_OP_PUT_PARTIAL: iss_next = I_AW_W;
+                        TL_OP_GET:         iss_next = I_AR;
+                        default:           iss_next = I_PUSH_RESP; // belt-and-suspenders
+                    endcase
+                end
             end
-            S_AW_W: begin
-                if      (awready && wready) next_state = S_B_WAIT;
-                else if (awready)           next_state = S_W;
-                else if (wready)            next_state = S_AW;
+            I_AW_W: begin
+                if      (awready && wready) iss_next = I_B_WAIT;
+                else if (awready)           iss_next = I_W;
+                else if (wready)            iss_next = I_AW;
             end
-            S_AW: if (awready)             next_state = S_B_WAIT;
-            S_W:  if (wready)              next_state = S_B_WAIT;
-            S_B_WAIT: if (bvalid)          next_state = S_D_RESP;
-            S_AR: if (arready)             next_state = S_R_WAIT;
-            S_R_WAIT: if (rvalid)          next_state = S_D_RESP;
-            S_D_RESP: if (d_ready)         next_state = S_IDLE;
-            default: next_state = S_IDLE;
+            I_AW:       if (awready) iss_next = I_B_WAIT;
+            I_W:        if (wready)  iss_next = I_B_WAIT;
+            I_B_WAIT:   if (bvalid)  iss_next = I_PUSH_RESP;
+            I_AR:       if (arready) iss_next = I_R_WAIT;
+            I_R_WAIT:   if (rvalid)  iss_next = I_PUSH_RESP;
+            I_PUSH_RESP: iss_next = I_IDLE; // single-cycle push
+            default:     iss_next = I_IDLE;
         endcase
     end
 
-    // ---- Sequential: state + latches ----
+    // ---- Issuer sequential ----
+    integer i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state     <= S_IDLE;
-            q_opcode  <= '0;
-            q_source  <= '0;
-            q_size    <= '0;
-            q_address <= '0;
-            q_mask    <= '0;
-            q_data    <= '0;
-            q_denied  <= 1'b0;
-            q_rdata   <= '0;
+            iss_state      <= I_IDLE;
+            req_rd_ptr     <= '0;
+            req_wr_ptr     <= '0;
+            req_count      <= '0;
+            resp_rd_ptr    <= '0;
+            resp_wr_ptr    <= '0;
+            resp_count     <= '0;
+            n_inflight     <= '0;
+            cur_bresp      <= 2'b00;
+            cur_rresp      <= 2'b00;
+            cur_rdata      <= '0;
+            cur_denied     <= 1'b0;
+            cur_pre_denied <= 1'b0;
+            cur_opcode     <= '0;
+            cur_source     <= '0;
+            cur_size       <= '0;
+            cur_address    <= '0;
+            cur_mask       <= '0;
+            cur_data       <= '0;
+            for (i = 0; i < MAX_OUTSTANDING; i++) begin
+                req_pre_denied[i] <= 1'b0;
+                req_opcode[i]     <= '0;
+                req_source[i]     <= '0;
+                req_size[i]       <= '0;
+                req_address[i]    <= '0;
+                req_mask[i]       <= '0;
+                req_data[i]       <= '0;
+                resp_is_get[i]    <= 1'b0;
+                resp_source[i]    <= '0;
+                resp_size[i]      <= '0;
+                resp_data[i]      <= '0;
+                resp_denied[i]    <= 1'b0;
+            end
         end else begin
-            state <= next_state;
+            iss_state <= iss_next;
 
-            if (state == S_IDLE && a_valid) begin
-                q_opcode  <= a_opcode;
-                q_source  <= a_source;
-                q_size    <= a_size;
-                q_address <= a_address;
-                q_mask    <= a_mask;
-                q_data    <= a_data;
-                // Pre-flag denial for unsupported opcodes.
-                q_denied  <= !(a_opcode == TL_OP_PUT_FULL ||
-                               a_opcode == TL_OP_PUT_PARTIAL ||
-                               a_opcode == TL_OP_GET);
-                q_rdata   <= '0;
+            // ---- Request push (TL A acceptance) ----
+            if (a_fire) begin
+                req_pre_denied[req_wr_ptr] <= a_pre_denied;
+                req_opcode[req_wr_ptr]     <= a_opcode;
+                req_source[req_wr_ptr]     <= a_source;
+                req_size[req_wr_ptr]       <= a_size;
+                req_address[req_wr_ptr]    <= a_address;
+                req_mask[req_wr_ptr]       <= a_mask;
+                req_data[req_wr_ptr]       <= a_data;
+                req_wr_ptr <= (req_wr_ptr == PTR_LAST) ? '0 : req_wr_ptr + 1'b1;
             end
 
-            if (state == S_B_WAIT && bvalid) begin
-                q_denied <= (bresp != 2'b00);
+            // ---- Request pop (issuer captures head into cur_*) ----
+            if (req_pop) begin
+                cur_pre_denied <= req_pre_denied[req_rd_ptr];
+                cur_opcode     <= req_opcode[req_rd_ptr];
+                cur_source     <= req_source[req_rd_ptr];
+                cur_size       <= req_size[req_rd_ptr];
+                cur_address    <= req_address[req_rd_ptr];
+                cur_mask       <= req_mask[req_rd_ptr];
+                cur_data       <= req_data[req_rd_ptr];
+                cur_denied     <= req_pre_denied[req_rd_ptr];
+                cur_rdata      <= '0;
+                req_rd_ptr     <= (req_rd_ptr == PTR_LAST) ? '0 : req_rd_ptr + 1'b1;
             end
-            if (state == S_R_WAIT && rvalid) begin
-                q_denied <= (rresp != 2'b00);
-                q_rdata  <= rdata;
+
+            // ---- Latch AXI response (B / R) ----
+            if (iss_state == I_B_WAIT && bvalid) begin
+                cur_bresp  <= bresp;
+                cur_denied <= cur_denied | (bresp != 2'b00);
             end
+            if (iss_state == I_R_WAIT && rvalid) begin
+                cur_rresp  <= rresp;
+                cur_rdata  <= rdata;
+                cur_denied <= cur_denied | (rresp != 2'b00);
+            end
+
+            // ---- Response push ----
+            if (iss_state == I_PUSH_RESP) begin
+                resp_is_get[resp_wr_ptr] <= cur_is_get;
+                resp_source[resp_wr_ptr] <= cur_source;
+                resp_size[resp_wr_ptr]   <= cur_size;
+                resp_data[resp_wr_ptr]   <= cur_is_get ? cur_rdata : {DATA_W{1'b0}};
+                resp_denied[resp_wr_ptr] <= cur_denied;
+                resp_wr_ptr <= (resp_wr_ptr == PTR_LAST) ? '0 : resp_wr_ptr + 1'b1;
+            end
+
+            // ---- Response pop (TL D handshake) ----
+            if (d_valid && d_ready) begin
+                resp_rd_ptr <= (resp_rd_ptr == PTR_LAST) ? '0 : resp_rd_ptr + 1'b1;
+            end
+
+            // ---- Counters ----
+            unique case ({a_fire, req_pop})
+                2'b10: req_count <= req_count + 1'b1;
+                2'b01: req_count <= req_count - 1'b1;
+                2'b11: req_count <= req_count;       // both at once
+                default: ;
+            endcase
+
+            unique case ({iss_state == I_PUSH_RESP, d_valid && d_ready})
+                2'b10: resp_count <= resp_count + 1'b1;
+                2'b01: resp_count <= resp_count - 1'b1;
+                2'b11: resp_count <= resp_count;
+                default: ;
+            endcase
+
+            unique case ({a_fire, d_valid && d_ready})
+                2'b10: n_inflight <= n_inflight + 1'b1;
+                2'b01: n_inflight <= n_inflight - 1'b1;
+                2'b11: n_inflight <= n_inflight;
+                default: ;
+            endcase
         end
     end
 
-    // ---- TL channel outputs ----
-    // a_ready: accept exactly one request at a time.
-    assign a_ready = (state == S_IDLE);
+    // ------------------------------------------------------------------
+    // TL channel D outputs (driven directly from resp FIFO head)
+    // ------------------------------------------------------------------
+    wire                  d_head_is_get = resp_is_get[resp_rd_ptr];
+    wire [TL_SRC_W-1:0]   d_head_source = resp_source[resp_rd_ptr];
+    wire [TL_SZ_W-1:0]    d_head_size   = resp_size[resp_rd_ptr];
+    wire [DATA_W-1:0]     d_head_data   = resp_data[resp_rd_ptr];
+    wire                  d_head_denied = resp_denied[resp_rd_ptr];
 
-    // d_valid: respond once per accepted request.
-    assign d_valid  = (state == S_D_RESP);
-    assign d_opcode = is_get ? TL_OP_ACCESS_ACK_DATA : TL_OP_ACCESS_ACK;
+    assign d_valid  = !resp_empty;
+    assign d_opcode = d_head_is_get ? TL_OP_ACCESS_ACK_DATA : TL_OP_ACCESS_ACK;
     assign d_param  = 2'b00;
-    assign d_size   = q_size;
-    assign d_source = q_source;
+    assign d_size   = d_head_size;
+    assign d_source = d_head_source;
     assign d_sink   = '0;
-    assign d_denied = q_denied;
-    // d_data is only meaningful on AccessAckData; drive 0 on AccessAck.
-    assign d_data   = is_get ? q_rdata : '0;
+    assign d_denied = d_head_denied;
+    assign d_data   = d_head_is_get ? d_head_data : '0;
 
-    // ---- AXI master outputs ----
-    assign awaddr  = q_address;
+    // ------------------------------------------------------------------
+    // AXI master outputs (driven from cur_* while issuer is active)
+    // ------------------------------------------------------------------
+    assign awaddr  = cur_address;
     assign awprot  = 3'b000;
-    assign awvalid = (state == S_AW_W) || (state == S_AW);
+    assign awvalid = (iss_state == I_AW_W) || (iss_state == I_AW);
 
-    assign wdata   = q_data;
-    assign wstrb   = q_mask;
-    assign wvalid  = (state == S_AW_W) || (state == S_W);
+    assign wdata   = cur_data;
+    assign wstrb   = cur_mask;
+    assign wvalid  = (iss_state == I_AW_W) || (iss_state == I_W);
 
-    assign bready  = (state == S_B_WAIT);
+    assign bready  = (iss_state == I_B_WAIT);
 
-    assign araddr  = q_address;
+    assign araddr  = cur_address;
     assign arprot  = 3'b000;
-    assign arvalid = (state == S_AR);
+    assign arvalid = (iss_state == I_AR);
 
-    assign rready  = (state == S_R_WAIT);
+    assign rready  = (iss_state == I_R_WAIT);
 
 endmodule

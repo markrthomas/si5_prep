@@ -73,8 +73,11 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
 .PHONY: all xcelium questa vcs \
         waves regression rand_regress \
         verilator_check iverilog_check iverilog_sim iverilog_waves \
-        formal_check formal_prove formal_prove_all tl_smoke tl_lint multi_test \
-        cov_report clean help
+        formal_check formal_prove formal_prove_all \
+        tl_smoke tl_smoke_vlt tl_lint tl_props_check \
+        tl_formal_prove tl_formal_cover tl_formal_all \
+        tl_uvm tl_uvm_regress \
+        multi_test cov_report clean help
 
 all: xcelium
 
@@ -220,6 +223,61 @@ tl_smoke:
 	$(VVP) ../tl_smoke.vvp
 	@echo "TL-UL smoke: complete"
 
+# Verilator --binary build + run of the TL-UL smoke TB.
+# Provides a second tool-coverage path: Verilator's compiled SV semantics
+# catch a different class of bugs than iverilog's event-driven core (e.g.
+# zero-time loop hazards, unintended latches, X-propagation differences).
+tl_smoke_vlt:
+	$(VERILATOR) --binary -sv --timing -j 0 \
+	    -Wall -Wno-UNUSED -Wno-DECLFILENAME -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC \
+	    -Wno-INITIALDLY -Wno-SYNCASYNCNET -Wno-BLKSEQ -Wno-PROCASSINIT \
+	    --top-module tilelink_smoke_tb \
+	    --Mdir obj_dir_tl \
+	    ../rtl/axi4lite_slave.sv \
+	    ../rtl/tilelink_ul_to_axi4lite.sv \
+	    ../tb/top/tilelink_smoke_tb.sv
+	./obj_dir_tl/Vtilelink_smoke_tb
+	@echo "TL-UL Verilator smoke: complete"
+
+# Verilator lint of the standalone property module
+tl_props_check:
+	$(VERILATOR) $(VLT_FLAGS) --top-module tilelink_ul_props ../rtl/tilelink_ul_props.sv
+	@echo "TL-UL props lint: PASSED"
+
+# SymbiYosys: bmc + cover for the TL-UL bridge
+tl_formal_prove:
+	cd ../formal && sby -f tilelink.sby bmc
+
+tl_formal_cover:
+	cd ../formal && sby -f tilelink.sby cover
+
+tl_formal_all:
+	cd ../formal && sby -f tilelink.sby
+
+# ==================================================================== #
+# TL-UL UVM TESTBENCH (Xcelium)                                         #
+# ==================================================================== #
+# Variables:
+#   TL_TEST=<classname>   default: tilelink_smoke_test
+#   SEED=<n>              default: $(SEED)
+TL_TEST  ?= tilelink_smoke_test
+TL_XFLAGS := \
+    -sv -uvm -uvmhome CDNS-1.2 -timescale 1ns/1ps \
+    -access +rwc -top tb_top_tilelink -svseed $(SEED) \
+    -xmlibdirname xcelium_tl.d -define XCELIUM
+
+tl_uvm:
+	$(XRUN) $(TL_XFLAGS) -f xrun_tilelink.f \
+	    +UVM_TESTNAME=$(TL_TEST) +UVM_VERBOSITY=UVM_MEDIUM \
+	    +TIMEOUT_NS=$(TIMEOUT) -l tl_$(TL_TEST)_$(SEED).log
+
+tl_uvm_regress:
+	$(MAKE) tl_uvm TL_TEST=tilelink_smoke_test         SEED=$(SEED)
+	$(MAKE) tl_uvm TL_TEST=tilelink_rand_test          SEED=$(SEED)
+	$(MAKE) tl_uvm TL_TEST=tilelink_multisrc_test      SEED=$(SEED)
+	$(MAKE) tl_uvm TL_TEST=tilelink_denied_test        SEED=$(SEED)
+	$(MAKE) tl_uvm TL_TEST=tilelink_backpressure_test  SEED=$(SEED)
+
 # ==================================================================== #
 # CLEAN                                                                 #
 # ==================================================================== #
@@ -230,6 +288,8 @@ clean:
 	rm -rf cov_report.html cov_report.xml
 	rm -f ../rtl_smoke.vvp ../rtl_smoke.fst rtl_smoke.vcd ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.o
 	rm -f ../tl_smoke.vvp tilelink_smoke.vcd ../tilelink_smoke.fst
+	rm -rf obj_dir_tl xcelium_tl.d
+	rm -rf ../formal/tilelink_bmc ../formal/tilelink_cover ../formal/tilelink
 	rm -rf ../formal/axi4lite_prove ../formal/axi4lite_bmc ../formal/axi4lite_cover
 	rm -rf obj_dir  # verilator output
 

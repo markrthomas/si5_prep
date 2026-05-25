@@ -3,6 +3,14 @@
 Interview prep: complete RTL design and UVM testbench targeting Xcelium,
 portable to Questa/VCS, with iverilog + Verilator RTL backup checks.
 
+> **Note on the UVM code.** The UVM stacks (AXI4-Lite and TL-UL) require a
+> commercial simulator (Xcelium / Questa / VCS) and are not runnable on a
+> license-free machine. They're kept in the repo as a reviewable portfolio
+> artifact. License-free flows — `make rtl_check`, `make tl_smoke`,
+> `make formal_prove`, `make tl_formal_all`, `make sva_lint` — exercise the
+> RTL, the property modules, and the bridge end-to-end without a commercial
+> tool.
+
 ## Register map
 
 | Offset | Name | Type    | Reset        | Behavior                           |
