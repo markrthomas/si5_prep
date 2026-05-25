@@ -35,8 +35,11 @@ SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT,$(if $($(v)),$(v)=$($(v))))
 
 .PHONY: all rtl_test rtl_check sim \
         regression rand_regress waves iverilog_waves \
-        formal_check formal_prove formal_prove_all tl_smoke tl_lint \
-        multi_test cov_report \
+        formal_check formal_prove formal_prove_all \
+        tl_smoke tl_smoke_vlt tl_lint tl_props_check \
+        tl_formal_prove tl_formal_cover tl_formal_all \
+        tl_uvm tl_uvm_regress \
+        multi_test cov_report sva_lint \
         clean help _no_rtl_tool
 
 # ── Default ─────────────────────────────────────────────────────────────────
@@ -74,8 +77,31 @@ formal_prove_all:
 tl_smoke:
 	$(MAKE) -C $(SIMDIR) tl_smoke $(SIM_VARS)
 
+tl_smoke_vlt:
+	$(MAKE) -C $(SIMDIR) tl_smoke_vlt $(SIM_VARS)
+
 tl_lint:
 	$(MAKE) -C $(SIMDIR) tl_lint $(SIM_VARS)
+
+tl_props_check:
+	$(MAKE) -C $(SIMDIR) tl_props_check $(SIM_VARS)
+
+tl_formal_prove:
+	$(MAKE) -C $(SIMDIR) tl_formal_prove $(SIM_VARS)
+
+tl_formal_cover:
+	$(MAKE) -C $(SIMDIR) tl_formal_cover $(SIM_VARS)
+
+tl_formal_all:
+	$(MAKE) -C $(SIMDIR) tl_formal_all $(SIM_VARS)
+
+# TL-UL UVM testbench (requires Xcelium / Questa / VCS).
+# Override the test with TL_TEST=tilelink_<class>; defaults to smoke.
+tl_uvm:
+	$(MAKE) -C $(SIMDIR) tl_uvm $(if $(TL_TEST),TL_TEST=$(TL_TEST)) $(SIM_VARS)
+
+tl_uvm_regress:
+	$(MAKE) -C $(SIMDIR) tl_uvm_regress $(SIM_VARS)
 
 # ── UVM simulation (requires Xcelium / Questa / VCS) ────────────────────────
 sim:
@@ -99,6 +125,16 @@ multi_test:
 cov_report:
 	$(MAKE) -C $(SIMDIR) cov_report $(SIM_VARS)
 
+# ── SVA linter (Python, stdlib only) ────────────────────────────────────────
+SVA_LINT_FILES := \
+    rtl/axi4lite_slave_sva.sv \
+    rtl/axi4lite_formal_props.sv \
+    rtl/tilelink_ul_props.sv \
+    rtl/axi4lite_yosys_props.sv
+
+sva_lint:
+	python3 tools/sva_lint.py $(SVA_LINT_FILES)
+
 # ── Clean ────────────────────────────────────────────────────────────────────
 clean:
 	$(MAKE) -C $(SIMDIR) clean
@@ -118,13 +154,21 @@ help:
 	@echo "   formal_prove       SymbiYosys bmc + cover (oss-cad-suite required)"
 	@echo "   formal_prove_all   bmc + cover + k-induction (partial)"
 	@echo "   tl_smoke           iverilog compile + run of TL-UL → AXI4-Lite smoke TB"
+	@echo "   tl_smoke_vlt       Verilator --binary build + run of the same smoke TB"
 	@echo "   tl_lint            Verilator lint of TL-UL bridge"
+	@echo "   tl_props_check     Verilator lint of TL-UL SVA property module"
+	@echo "   tl_formal_cover    SymbiYosys cover (reachability witnesses)"
+	@echo "   tl_formal_prove    SymbiYosys BMC for the TL-UL bridge"
+	@echo "   tl_formal_all      cover + BMC together"
+	@echo "   sva_lint           Python SVA style/correctness linter (tools/sva_lint.py)"
 	@echo ""
 	@echo " UVM simulations (requires Xcelium / Questa / VCS license):"
 	@echo "   sim                Xcelium run (TEST=$(TEST)  SEED=$(SEED))"
 	@echo "   multi_test         §2.10 multi-initiator (arbiter + 2 agents)"
 	@echo "   regression         All 18 tests, one seed"
 	@echo "   rand_regress       rand_test across N seeds (default N=5)"
+	@echo "   tl_uvm             TL-UL UVM smoke (override with TL_TEST=<class>)"
+	@echo "   tl_uvm_regress     5-test TL-UL UVM regression (smoke/rand/multisrc/denied/bp)"
 	@echo "   waves              Xcelium with waveform dump"
 	@echo "   cov_report         Generate HTML coverage report"
 	@echo ""

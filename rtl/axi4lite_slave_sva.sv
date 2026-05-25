@@ -233,6 +233,7 @@ module axi4lite_slave_sva #(
 
     // $fell: after reset is applied (aresetn falls), response valids must be
     // de-asserted the following cycle.  No 'disable iff' — this is about reset.
+    // sva-lint: ignore SVA003
     property p_reset_clears_outputs;
         @(posedge aclk)
         $fell(aresetn) |=> (!bvalid && !rvalid);
