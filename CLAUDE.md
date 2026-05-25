@@ -1,0 +1,78 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this repo is
+
+Interview-prep / portfolio repo: an AXI4-Lite slave DUT plus a TileLink TL-UL → AXI4-Lite bridge, each with a full UVM testbench, SVA, and a SymbiYosys formal flow. Primary target simulator is **Cadence Xcelium (`xrun`)**; Questa/VCS filelists exist; Verilator + iverilog are the no-license RTL-check paths. README.md has the canonical feature inventory — when something seems "off scope", check there before assuming it's missing.
+
+## Build / run cheat sheet
+
+All commands work from the repo root (top Makefile delegates to `sim/Makefile`). Override the default test with `TEST=<class>`, seed with `SEED=<n>`, waveform with `WAVES=1`.
+
+| Goal | Command |
+|---|---|
+| RTL lint+sim with auto-detected tool | `make rtl_test` (or `RTLTOOL=verilator` / `RTLTOOL=iverilog`) |
+| Both Verilator lint AND iverilog sim | `make rtl_check` |
+| AXI UVM smoke (Xcelium) | `make sim` |
+| Specific AXI UVM test | `make sim TEST=axi4lite_rand_test SEED=42` |
+| Full AXI regression (18 tests) | `make regression` |
+| `rand_test` across N seeds | `make rand_regress N=10` |
+| Xcelium with waves | `make waves TEST=axi4lite_stress_test` |
+| Multi-initiator (uses `tb_top_multi`) | `make multi_test` |
+| Xcelium coverage report | `make cov_report` |
+| AXI formal — Verilator lint of props | `make formal_check` |
+| AXI formal — SymbiYosys bmc + cover | `make formal_prove` |
+| TL-UL bridge lint | `make tl_lint` |
+| TL-UL smoke (iverilog) | `make tl_smoke` |
+| TL-UL smoke (Verilator `--binary`) | `make tl_smoke_vlt` |
+| TL-UL formal bmc + cover | `make tl_formal_all` |
+| TL-UL UVM smoke (Xcelium) | `make tl_uvm` |
+| TL-UL UVM regression (5 tests) | `make tl_uvm_regress` (override single test with `TL_TEST=<class>`) |
+| iverilog smoke + FST wave | `make iverilog_waves` then `gtkwave rtl_smoke.fst` |
+| Clean everything | `make clean` |
+
+CI (`.github/workflows/rtl-checks.yml`) only runs `make rtl_test RTLTOOL=iverilog` and `make tl_smoke` — i.e. only the license-free paths. Anything Xcelium/Questa/VCS-only must be verified locally.
+
+## Architecture
+
+Two largely independent verification stacks live side-by-side. They share the AXI4-Lite slave DUT but otherwise have separate filelists, top modules, packages, and Makefile targets.
+
+### AXI4-Lite stack
+- **DUT** `rtl/axi4lite_slave.sv` — 4-register slave, two FSMs (WS/RS), single `always_ff`. SLVERR on out-of-range (`awaddr[31:4] != 0`). REG3 is W1C+RC with read-priority on simultaneous access.
+- **Property modules** are split by tool:
+  - `axi4lite_slave_sva.sv` — bound via `tb_top` for simulation.
+  - `axi4lite_formal_props.sv` — JasperGold/VC Formal target (`assume` + `assert`); lint-only via `make formal_check`.
+  - `axi4lite_yosys_props.sv` + `formal/axi4lite_bind_yosys.sv` — SymbiYosys / yosys-slang target (immediate-assert subset only). The `prove` task is partial; bmc + cover pass.
+- **TB** `tb/` is canonical UVM hierarchy: `cfg → agents → ral → env (sb + env + multi_env) → sequences → tests`. Tops:
+  - `tb_top.sv` — single-agent, SVA bind, DPI import, config_db wiring.
+  - `tb_top_multi.sv` — §2.10 multi-initiator: two agents + round-robin `axi4lite_arbiter` + passive monitor (uses `xrun_multi.f`).
+  - `rtl_smoke_tb.sv` — non-UVM smoke TB used by Verilator/iverilog RTL flows.
+- **Scoreboard split** (`axi4lite_sb_pkg.sv`): `uvm_subscriber` predictor (SV shadow model) + `uvm_scoreboard` checker, joined by a TLM FIFO, wrapped in a nested `uvm_env` (`axi4lite_sb_env`).
+- **DPI** `dpi/axi4lite_dpi.c` — C golden model imported via DPI-C; Xcelium links it from the command line, Questa/VCS rules build it as a `.so`.
+
+### TileLink TL-UL stack
+- **Bridge** `rtl/tilelink_ul_to_axi4lite.sv` — converts TL-UL (A/D channels) to AXI4-Lite. Per-source FIFOs for request/response, issuer FSM serializes AW+W and waits for B before accepting the next A beat. Single-source bridges are FIFO; multi-source uses source-indexed response buffer.
+- **Properties** `rtl/tilelink_ul_props.sv` — Verilator-lintable, bound to bridge via `formal/tilelink_bind_yosys.sv` for SymbiYosys.
+- **TB** parallel structure to AXI stack: `tilelink_cfg_pkg`, `tilelink_agent_pkg`, `tilelink_env_pkg`, `tilelink_seq_lib_pkg`, `tilelink_test_pkg`, top `tb_top_tilelink.sv`. Filelist: `xrun_tilelink.f`. Standalone non-UVM smoke at `tb/top/tilelink_smoke_tb.sv`.
+- TL-UL has only A and D channels; **per-source** (not per-ID) ordering is the key spec difference vs AXI — see `TILELINK_NOTES.md`.
+
+### Formal flow
+- Tool: SymbiYosys via oss-cad-suite, using the **yosys-slang frontend** (stock yosys read_verilog rejects `bind` and most SVA). Each DUT has its own `.sby` (`formal/axi4lite.sby`, `formal/tilelink.sby`) defining bmc/cover/prove tasks.
+- The split between simulator-bound SVA, JasperGold-targeted props, and yosys-slang-friendly props is intentional — do not collapse them. Yosys-slang doesn't accept full SVA; JasperGold doesn't need `bind`; the simulator path uses `bind` from `tb_top`.
+
+## Conventions that aren't obvious from reading any single file
+
+- **Filelist ordering matters.** Packages must appear before consumers; TB top (which holds the `bind` statement) is always last. See `sim/xrun.f` and `sim/xrun_tilelink.f`.
+- **Test selection** is via `+UVM_TESTNAME=<class>`, set by the Makefile from `TEST=` / `TL_TEST=`. Default tests live in `axi4lite_test_pkg.sv` / `tilelink_test_pkg.sv`.
+- **Seeded RNG**: `SEED=` is forwarded as `-svseed`. Use `make rand_regress N=10` for sweep.
+- **Coverage data** is written to `xcelium.d/cov_work`; HTML via `make cov_report` (Xcelium `imc`).
+- **`make clean` is comprehensive** — it removes work dirs for all four sims plus all formal output trees (`formal/{axi4lite,tilelink}_{bmc,cover,prove}`). Don't `rm -rf` formal subdirs manually; let `make clean` handle it.
+- **Status of work in progress:** uncommitted files for the TileLink UVM TB are present (see `git status`); the formal flow's TL-UL piece (`formal/tilelink/`, `tilelink.sby`, `tilelink_bind_yosys.sv`) is newer than the most recent commit.
+
+## Companion docs
+
+- `README.md` — feature inventory (UVM/SV demonstrated, test list, register map).
+- `PLAN.md` — the enhancement plan that drove this TB; sections are numbered (§2.10 = multi-initiator) and referenced from code/comments.
+- `TILELINK_NOTES.md` — TL spec primer; the right place to look before changing the bridge.
+- `BUGS_FOUND.md` / `COVERAGE_NOTES.md` / `RISCV_DV_NOTES.md` / `SIFIVE_PLAN.md` / `TB_README.md` / `CHEATSHEET.md` — narrative / interview-context docs, not authoritative for code.
