@@ -52,5 +52,18 @@ bind tilelink_ul_to_axi4lite tilelink_ul_props #(
     .rvalid         (rvalid),
     .rready         (rready),
 
-    .n_inflight     (n_inflight)
+    .n_inflight     (n_inflight),
+
+    // Bridge internals — exposed for k-induction strengthening. The
+    // invariants in the props module tie counters/pointers/FSM state
+    // together so induction admits only reachable states.
+    .iss_state      (iss_state),
+    .req_count      (req_count),
+    .resp_count     (resp_count),
+    .req_wr_ptr     (req_wr_ptr),
+    .req_rd_ptr     (req_rd_ptr),
+    .resp_wr_ptr    (resp_wr_ptr),
+    .resp_rd_ptr    (resp_rd_ptr),
+    .cur_opcode     (cur_opcode),
+    .cur_pre_denied (cur_pre_denied)
 );

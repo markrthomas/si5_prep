@@ -76,7 +76,7 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
         formal_check formal_prove formal_prove_all \
         arbiter_formal_bmc arbiter_formal_cover arbiter_formal_all \
         tl_smoke tl_smoke_vlt tl_lint tl_props_check \
-        tl_formal_prove tl_formal_cover tl_formal_all \
+        tl_formal_prove tl_formal_cover tl_formal_kinduct tl_formal_all tl_formal_mo1 \
         tl_uvm tl_uvm_regress \
         multi_test cov_report clean help
 
@@ -256,15 +256,23 @@ tl_props_check:
 	$(VERILATOR) $(VLT_FLAGS) --top-module tilelink_ul_props ../rtl/tilelink_ul_props.sv
 	@echo "TL-UL props lint: PASSED"
 
-# SymbiYosys: bmc + cover for the TL-UL bridge
+# SymbiYosys: bmc, cover, and k-induction prove for the TL-UL bridge.
+# Production config (MAX_OUTSTANDING=2). MO=1 variant lives separately
+# at formal/tilelink_mo1.sby as a smaller proof for documentation.
 tl_formal_prove:
 	cd ../formal && sby -f tilelink.sby bmc
 
 tl_formal_cover:
 	cd ../formal && sby -f tilelink.sby cover
 
+tl_formal_kinduct:
+	cd ../formal && sby -f tilelink.sby prove
+
 tl_formal_all:
 	cd ../formal && sby -f tilelink.sby
+
+tl_formal_mo1:
+	cd ../formal && sby -f tilelink_mo1.sby
 
 # ==================================================================== #
 # TL-UL UVM TESTBENCH (Xcelium)                                         #
@@ -301,7 +309,8 @@ clean:
 	rm -f ../rtl_smoke.vvp ../rtl_smoke.fst rtl_smoke.vcd ../dpi/axi4lite_dpi.so ../dpi/axi4lite_dpi.o
 	rm -f ../tl_smoke.vvp tilelink_smoke.vcd ../tilelink_smoke.fst
 	rm -rf obj_dir_tl xcelium_tl.d
-	rm -rf ../formal/tilelink_bmc ../formal/tilelink_cover ../formal/tilelink
+	rm -rf ../formal/tilelink_bmc ../formal/tilelink_cover ../formal/tilelink_prove ../formal/tilelink
+	rm -rf ../formal/tilelink_mo1_bmc ../formal/tilelink_mo1_cover ../formal/tilelink_mo1_prove ../formal/tilelink_mo1
 	rm -rf ../formal/axi4lite_prove ../formal/axi4lite_bmc ../formal/axi4lite_cover
 	rm -rf ../formal/arbiter_bmc ../formal/arbiter_cover
 	rm -rf obj_dir  # verilator output

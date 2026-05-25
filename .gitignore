@@ -33,6 +33,10 @@ formal/tilelink/
 formal/tilelink_bmc/
 formal/tilelink_cover/
 formal/tilelink_prove/
+formal/tilelink_mo1/
+formal/tilelink_mo1_bmc/
+formal/tilelink_mo1_cover/
+formal/tilelink_mo1_prove/
 formal/arbiter/
 formal/arbiter_bmc/
 formal/arbiter_cover/

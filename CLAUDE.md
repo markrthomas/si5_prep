@@ -28,7 +28,8 @@ All commands work from the repo root (top Makefile delegates to `sim/Makefile`).
 | TL-UL bridge lint | `make tl_lint` |
 | TL-UL smoke (iverilog) | `make tl_smoke` |
 | TL-UL smoke (Verilator `--binary`) | `make tl_smoke_vlt` |
-| TL-UL formal bmc + cover | `make tl_formal_all` |
+| TL-UL formal bmc + cover + k-induction | `make tl_formal_all` |
+| TL-UL formal at MO=1 (smaller proof) | `make tl_formal_mo1` |
 | TL-UL UVM smoke (Xcelium) | `make tl_uvm` |
 | TL-UL UVM regression (5 tests) | `make tl_uvm_regress` (override single test with `TL_TEST=<class>`) |
 | iverilog smoke + FST wave | `make iverilog_waves` then `gtkwave rtl_smoke.fst` |
@@ -56,7 +57,7 @@ Two largely independent verification stacks live side-by-side. They share the AX
 
 ### TileLink TL-UL stack
 - **Bridge** `rtl/tilelink_ul_to_axi4lite.sv` — converts TL-UL (A/D channels) to AXI4-Lite. Per-source FIFOs for request/response, issuer FSM serializes AW+W and waits for B before accepting the next A beat. Single-source bridges are FIFO; multi-source uses source-indexed response buffer.
-- **Properties** `rtl/tilelink_ul_props.sv` — Verilator-lintable, bound to bridge via `formal/tilelink_bind_yosys.sv` for SymbiYosys.
+- **Properties** `rtl/tilelink_ul_props.sv` — Verilator-lintable, bound to bridge via `formal/tilelink_bind_yosys.sv` for SymbiYosys. `formal/tilelink.sby` runs bmc + cover + prove (k-induction) at the production `MAX_OUTSTANDING=2`; `formal/tilelink_mo1.sby` is the same proof at MO=1 (smaller state, faster). The strengthening invariants (n_inflight equation, FSM ↔ AXI master decode, FIFO ptr ↔ count consistency) live in the props module.
 - **TB** parallel structure to AXI stack: `tilelink_cfg_pkg`, `tilelink_agent_pkg`, `tilelink_env_pkg`, `tilelink_seq_lib_pkg`, `tilelink_test_pkg`, top `tb_top_tilelink.sv`. Filelist: `xrun_tilelink.f`. Standalone non-UVM smoke at `tb/top/tilelink_smoke_tb.sv`.
 - TL-UL has only A and D channels; **per-source** (not per-ID) ordering is the key spec difference vs AXI — see `TILELINK_NOTES.md`.
 

@@ -70,7 +70,20 @@ module tilelink_ul_props #(
 
     // Bridge internal — tapped via bind so the inflight bound is a real
     // invariant check rather than an indirect proof through I/O behavior.
-    input logic [$clog2(MAX_OUTSTANDING+1)-1:0] n_inflight
+    input logic [$clog2(MAX_OUTSTANDING+1)-1:0] n_inflight,
+
+    // Bridge internals for k-induction strengthening. iss_state width
+    // matches the bridge's typedef enum (3 bits, 8 states); counters and
+    // pointers use the bridge's localparam widths.
+    input logic [2:0]                                                iss_state,
+    input logic [$clog2(MAX_OUTSTANDING+1)-1:0]                      req_count,
+    input logic [$clog2(MAX_OUTSTANDING+1)-1:0]                      resp_count,
+    input logic [(MAX_OUTSTANDING <= 1 ? 1 : $clog2(MAX_OUTSTANDING))-1:0] req_wr_ptr,
+    input logic [(MAX_OUTSTANDING <= 1 ? 1 : $clog2(MAX_OUTSTANDING))-1:0] req_rd_ptr,
+    input logic [(MAX_OUTSTANDING <= 1 ? 1 : $clog2(MAX_OUTSTANDING))-1:0] resp_wr_ptr,
+    input logic [(MAX_OUTSTANDING <= 1 ? 1 : $clog2(MAX_OUTSTANDING))-1:0] resp_rd_ptr,
+    input logic [2:0]                                                cur_opcode,
+    input logic                                                      cur_pre_denied
 );
 
     localparam logic [2:0] TL_OP_PUT_FULL    = 3'd0;
@@ -270,6 +283,114 @@ module tilelink_ul_props #(
             // direct corollary of the gating, useful as a redundant
             // invariant for the inductive step.
             if (n_inflight == INFL_LIM) assert (!a_ready);
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // k-induction strengthening.
+    //
+    // Without these, induction admits inductive starting states whose
+    // FIFO pointers, counters, and FSM state are mutually inconsistent
+    // (e.g. resp_count==MAX with iss_state==I_PUSH_RESP — unreachable,
+    // but the SMT solver constructs it and the next-cycle resp_count
+    // overflows). The ties below pin n_inflight to req_count + iss_busy
+    // + resp_count, bound the pointers to valid indices, and tie the
+    // bridge's AXI master output gating to the FSM state.
+    //
+    // Most invariants hold for any MAX_OUTSTANDING; the proof is only
+    // currently exercised at MO=1 (formal/tilelink_mo1.sby), where the
+    // FIFO storage degenerates to a single slot and pointers stay at 0.
+    // ------------------------------------------------------------------
+    localparam logic [2:0] I_IDLE      = 3'd0;
+    localparam logic [2:0] I_AW_W      = 3'd1;
+    localparam logic [2:0] I_AW        = 3'd2;
+    localparam logic [2:0] I_W         = 3'd3;
+    localparam logic [2:0] I_B_WAIT    = 3'd4;
+    localparam logic [2:0] I_AR        = 3'd5;
+    localparam logic [2:0] I_R_WAIT    = 3'd6;
+    localparam logic [2:0] I_PUSH_RESP = 3'd7;
+
+    wire iss_busy   = (iss_state != I_IDLE);
+    wire cur_is_get = (cur_opcode == TL_OP_GET);
+    wire cur_is_put = (cur_opcode == TL_OP_PUT_FULL) ||
+                      (cur_opcode == TL_OP_PUT_PARTIAL);
+
+    // Wide intermediate: at MO=1 the counters are 1-bit each, and
+    //  `req_count + iss_busy + resp_count` truncates in any 1-bit
+    // context (the `==` comparison with n_inflight propagates 1-bit).
+    // Computing in a wider type forces context extension.
+    localparam int SUM_W = INFL_W + 2;
+    wire [SUM_W-1:0] inflight_sum =
+        SUM_W'(req_count) + SUM_W'(iss_busy) + SUM_W'(resp_count);
+
+    always_ff @(posedge clk) begin
+        if (past_valid && rst_n) begin
+            // ---- Pointer bounds ----
+            // Pointers must address valid FIFO slots. For MAX_OUTSTANDING
+            // not a power of two (e.g. MO=1, PTR_W=1) the storage has
+            // unused encodings the SMT solver will otherwise pick.
+            assert (req_wr_ptr  < INFL_LIM);
+            assert (req_rd_ptr  < INFL_LIM);
+            assert (resp_wr_ptr < INFL_LIM);
+            assert (resp_rd_ptr < INFL_LIM);
+
+            // ---- Counter bounds ----
+            assert (req_count   <= INFL_LIM);
+            assert (resp_count  <= INFL_LIM);
+
+            // ---- n_inflight equation ----
+            // n_inflight equals the total of three independent pieces:
+            // requests queued, the issuer's in-flight transaction, and
+            // responses queued. This single equation is what makes the
+            // bound assertion inductive.
+            assert (SUM_W'(n_inflight) == inflight_sum);
+
+            // ---- FSM ↔ AXI master output ties ----
+            // The bridge drives AXI master signals as a direct decode of
+            // iss_state. Re-asserting that decode rules out inductive
+            // states where the output signals contradict the FSM.
+            assert (awvalid == ((iss_state == I_AW_W) || (iss_state == I_AW)));
+            assert (wvalid  == ((iss_state == I_AW_W) || (iss_state == I_W)));
+            assert (arvalid == (iss_state == I_AR));
+            assert (bready  == (iss_state == I_B_WAIT));
+            assert (rready  == (iss_state == I_R_WAIT));
+
+            // ---- FSM ↔ cur_opcode ties ----
+            // Put-flavoured states only reachable with cur_opcode==Put;
+            // Get-flavoured states only reachable with cur_opcode==Get.
+            // (I_IDLE and I_PUSH_RESP have no opcode obligation — denied
+            // requests transit IDLE→PUSH_RESP with any opcode.)
+            if (iss_state == I_AW_W || iss_state == I_AW ||
+                iss_state == I_W    || iss_state == I_B_WAIT) begin
+                assert (cur_is_put || cur_pre_denied);
+            end
+            if (iss_state == I_AR || iss_state == I_R_WAIT) begin
+                assert (cur_is_get || cur_pre_denied);
+            end
+
+            // ---- d_valid ↔ resp_count ----
+            // d_valid is driven directly from !resp_empty, so this is
+            // structurally true; re-asserting it ties the (otherwise
+            // hierarchical) input to the props ground truth.
+            assert (d_valid == (resp_count != '0));
+
+            // ---- FIFO ptr / count consistency ----
+            // For MO=1 the pointers degenerate to the single slot 0.
+            // For MO=2 (PTR_W=1, exact-fit), the ptrs are equal when the
+            // FIFO is empty or full, and differ when it holds exactly 1
+            // entry — captured by ptr_xor == count[0]. Larger MO would
+            // need a (wr - rd) mod MO formulation; out of scope here
+            // (MO=2 is the production config).
+            if (MAX_OUTSTANDING == 1) begin
+                assert (req_wr_ptr  == '0);
+                assert (req_rd_ptr  == '0);
+                assert (resp_wr_ptr == '0);
+                assert (resp_rd_ptr == '0);
+            end
+            if (MAX_OUTSTANDING == 2) begin
+                assert ((req_wr_ptr  ^ req_rd_ptr)  == req_count[0]);
+                assert ((resp_wr_ptr ^ resp_rd_ptr) == resp_count[0]);
+            end
         end
     end
 

@@ -6,26 +6,25 @@
 #           any reachable trajectory from reset, up to `depth` cycles.
 #   cover — Reachability witnesses for each cover() point in
 #           tilelink_ul_props.
+#   prove — k-induction at MAX_OUTSTANDING=2 (the bridge's default).
+#           Requires the strengthening invariants in tilelink_ul_props.sv
+#           (counter equation tying n_inflight = req_count + iss_busy +
+#           resp_count; FSM ↔ AXI-master output ties; FIFO ptr↔count
+#           consistency). See formal/tilelink_mo1.sby for the MO=1 variant
+#           used as a smaller proof for documentation.
 # ---------------------------------------------------------------------------
 [tasks]
 bmc
 cover
+prove
 
 # ---------------------------------------------------------------------------
-# Scope:
-#   bmc + cover today. k-induction is tracked as SIFIVE_PLAN.md T1.4 — the
-#   bridge has substantially more state than the AXI4-Lite slave (request +
-#   response FIFOs of MAX_OUTSTANDING entries each, plus per-source response
-#   routing), so the strengthening invariants needed for induction are an
-#   order of magnitude bigger than the AXI yosys proof (which now passes —
-#   see formal/axi4lite.sby + rtl/axi4lite_yosys_props.sv). Pragmatic
-#   sequencing: prove induction on MAX_OUTSTANDING=1 first, then generalise.
-#
-# depth:
+# Depth:
 #   tilelink_ul_props uses TIMEOUT=64 for slave/master liveness and
 #   PERF_BOUND=32 for the per-transaction A→D liveness window. A depth of
 #   ~40 reaches: A_fire → req FIFO → issuer (≤8 states) → resp FIFO →
-#   D_fire, plus enough slack to cover backpressure scenarios.
+#   D_fire, plus enough slack to cover backpressure scenarios. Prove
+#   converges around step 22 in induction at MO=2.
 # ---------------------------------------------------------------------------
 
 [options]
@@ -33,6 +32,8 @@ bmc:    mode bmc
 bmc:    depth 40
 cover:  mode cover
 cover:  depth 40
+prove:  mode prove
+prove:  depth 25
         multiclock off
 
 [engines]

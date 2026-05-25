@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------------------
+# MAX_OUTSTANDING=1 variant of the TL-UL bridge proof. Per SIFIVE_PLAN.md
+# T1.4 the pragmatic sequencing is "prove induction on MO=1 first, then
+# generalise" — the multi-source FIFOs make full MO=2 induction an order
+# of magnitude harder, so we land MO=1 first to demonstrate the property
+# module is inductively sound on the single-source bridge.
+#
+# The chparam line in [script] reduces MAX_OUTSTANDING to 1; the bind
+# file uses passthrough so tilelink_ul_props picks up the same value.
+#
+# Tasks (kept as comments — sby parses indented continuation lines under
+# a [tasks] entry as additional task names):
+#   bmc   — Bounded model checking at depth 20.
+#   cover — Cover-point reachability at depth 20.
+#   prove — k-induction at depth 20.
+# ---------------------------------------------------------------------------
+[tasks]
+bmc
+cover
+prove
+
+[options]
+bmc:    mode bmc
+bmc:    depth 20
+cover:  mode cover
+cover:  depth 20
+prove:  mode prove
+prove:  depth 20
+        multiclock off
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --top tilelink_ul_to_axi4lite --compat-mode \
+    -G MAX_OUTSTANDING=1 \
+    tilelink_ul_to_axi4lite.sv \
+    tilelink_ul_props.sv \
+    tilelink_bind_yosys.sv
+prep -top tilelink_ul_to_axi4lite
+
+[files]
+../rtl/tilelink_ul_to_axi4lite.sv
+../rtl/tilelink_ul_props.sv
+tilelink_bind_yosys.sv

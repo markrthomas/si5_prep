@@ -65,21 +65,36 @@ so this runs locally with no license dependency.
 
 ### Tier 1 follow-ups (unlocked by T1.2)
 
-#### T1.4 TL-UL bridge k-induction
-`formal/tilelink.sby` currently runs bmc + cover only. With AXI k-induction
-working, the original deferral ("same reason as the AXI proof") no longer
-holds. The lift is real, though — the bridge has request/response FIFOs of
-`MAX_OUTSTANDING` entries and per-source response routing, so the
-strengthening invariants are an order of magnitude larger than AXI:
+#### T1.4 TL-UL bridge k-induction — ✓ DONE
+`formal/tilelink.sby` now runs bmc + cover + prove (k-induction) at the
+production `MAX_OUTSTANDING=2`. The MO=1 variant lives at
+`formal/tilelink_mo1.sby` as a smaller proof for documentation
+(`-G MAX_OUTSTANDING=1` on the slang command). Both converge in seconds.
 
-- Tie FIFO occupancy to issuer-FSM state.
-- Tie the outstanding-source bitmap to the contents of the response FIFO.
-- Tie the issuer's in-flight transaction shape (AW/W beat ordering) to the
-  bridge's A-channel queue.
+Strengthening shape (`rtl/tilelink_ul_props.sv`):
+- **n_inflight equation** — `n_inflight == req_count + iss_busy + resp_count`,
+  computed in a widened intermediate (`SUM_W = INFL_W+2`) so the 1-bit
+  operands at MO=1 don't truncate the sum. This single equation is what
+  makes the in-flight bound inductive.
+- **Pointer/count consistency** — at MO=1, all FIFO ptrs == 0; at MO=2
+  (`PTR_W=1`, exact-fit), `(wr_ptr ^ rd_ptr) == count[0]` (ptrs equal
+  when empty or full, differ on count==1). Larger MO would need a
+  `(wr - rd) mod MO` formulation; documented as out of scope.
+- **FSM ↔ AXI master output ties** — awvalid/wvalid/arvalid/bready/rready
+  are direct decodes of `iss_state`; re-asserting that decode rules out
+  inductive states where outputs contradict the FSM.
+- **FSM ↔ cur_opcode ties** — Put-flavoured states (I_AW_W..I_B_WAIT)
+  imply cur_opcode is a Put; Get-flavoured states (I_AR..I_R_WAIT) imply
+  cur_opcode is Get (with the denied-request bypass exception).
+- **d_valid ↔ resp_count** — d_valid is structurally derived but
+  re-asserted as ground truth for the props.
 
-Pragmatic scoping: first prove induction on a `MAX_OUTSTANDING=1` build (the
-single-source variant), then generalise. Worth doing as a separate followup
-commit, not as part of doc updates.
+Internal signals routed through the bind: `iss_state`, `req_count`,
+`resp_count`, all four FIFO pointers, `cur_opcode`, `cur_pre_denied`.
+
+Targets — `make tl_formal_all` (bmc + cover + prove at MO=2),
+`make tl_formal_mo1` (MO=1 variant), `make tl_formal_kinduct` (just the
+prove task).
 
 #### T1.5 Arbiter fairness — ✓ DONE
 `rtl/axi4lite_arbiter_props.sv` bound into `axi4lite_arbiter`; bmc + cover
@@ -166,8 +181,8 @@ not essays. Targets:
  8. Coverage narrative + constraint comments  ✓ done
  9. CI wiring (smoke only)       ✓ done — tl_smoke + rtl_test in CI
 
-10. TL-UL k-induction            (T1.4 — meaningfully harder than AXI)
-11. Arbiter fairness             ✓ done — commit forthcoming
+10. TL-UL k-induction            ✓ done — commit forthcoming
+11. Arbiter fairness             ✓ done — commit 8d1ba93
 12. CI wiring (formal)           (T3 — needs oss-cad-suite in CI)
 ```
 

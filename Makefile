@@ -38,7 +38,7 @@ SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT,$(if $($(v)),$(v)=$($(v))))
         formal_check formal_prove formal_prove_all \
         arbiter_formal_bmc arbiter_formal_cover arbiter_formal_all \
         tl_smoke tl_smoke_vlt tl_lint tl_props_check \
-        tl_formal_prove tl_formal_cover tl_formal_all \
+        tl_formal_prove tl_formal_cover tl_formal_kinduct tl_formal_all tl_formal_mo1 \
         tl_uvm tl_uvm_regress \
         multi_test cov_report sva_lint \
         clean help _no_rtl_tool
@@ -103,8 +103,14 @@ tl_formal_prove:
 tl_formal_cover:
 	$(MAKE) -C $(SIMDIR) tl_formal_cover $(SIM_VARS)
 
+tl_formal_kinduct:
+	$(MAKE) -C $(SIMDIR) tl_formal_kinduct $(SIM_VARS)
+
 tl_formal_all:
 	$(MAKE) -C $(SIMDIR) tl_formal_all $(SIM_VARS)
+
+tl_formal_mo1:
+	$(MAKE) -C $(SIMDIR) tl_formal_mo1 $(SIM_VARS)
 
 # TL-UL UVM testbench (requires Xcelium / Questa / VCS).
 # Override the test with TL_TEST=tilelink_<class>; defaults to smoke.
