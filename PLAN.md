@@ -984,3 +984,29 @@ The following critical stability and methodology fixes were identified and appli
 5. **`uvm_transaction` recording (§2.9):** Xcelium supports it via `$shm_open`;
    Questa requires a different API. Worth writing a `\`ifdef XCELIUM` wrapper or
    accept it as Xcelium-only given the interview target.
+
+## Task — OSS Verilator UVM port (license-free CI) — BLOCKED, needs refactor
+
+**Added 2026-08-28.** Goal: run this UVM env under open-source Verilator 5.050
+(+ bundled Accellera UVM) in CI, as done for the sibling bridge repos, so the
+bench runs without an Xcelium/VCS/Questa license. Pattern: add `sim/vlt/`
+(Makefile + empty `uvm_macros.svh` include-shim) + a GitHub Actions workflow that
+builds Verilator from source, installs **z3** (Verilator's SMT solver for
+`randomize()` — without it constrained randomize returns 0) and `ccache`, then
+`--lint-only` + a `--binary` smoke run.
+
+**Blocked on Verilator-incompatible source (Xcelium tolerates, Verilator rejects).**
+A discovery lint of the axi4lite top surfaced:
+- **Reserved keywords used as identifiers:** a class/member named `checker`
+  (`tb/env/axi4lite_sb_pkg.sv`) and a `strong` identifier
+  (`tb/env/axi4lite_env_pkg.sv`) — `checker`/`strong` are reserved SV words.
+  Rename (e.g. `checker`→`chk`) across the shared env (also compiles under the
+  commercial sims).
+- **`import "DPI-C"` inside a class** (`axi4lite_sb_pkg` DPI golden model) —
+  Verilator wants DPI imports at package/$unit scope; hoist them out of the class.
+- **`$get_coverage`** (`tb/tests/axi4lite_test_pkg.sv:376`) — unsupported by
+  Verilator; guard with `` `ifndef VERILATOR `` (coverage stays commercial-sim only).
+
+**Exit:** `make -C sim/vlt lint` clean, then a `--binary` smoke reaching a clean
+`$finish` with `UVM_ERROR==0 && UVM_FATAL==0` in CI. Repo is on GitHub
+(`markrthomas/si5_prep`, private) so Actions can run once the above is fixed.
