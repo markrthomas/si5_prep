@@ -80,3 +80,11 @@ Two largely independent verification stacks live side-by-side. They share the AX
 - `PLAN.md` — the enhancement plan that drove this TB; sections are numbered (§2.10 = multi-initiator) and referenced from code/comments.
 - `TILELINK_NOTES.md` — TL spec primer; the right place to look before changing the bridge.
 - `BUGS_FOUND.md` / `COVERAGE_NOTES.md` / `RISCV_DV_NOTES.md` / `SIFIVE_PLAN.md` / `TB_README.md` / `CHEATSHEET.md` — narrative / interview-context docs, not authoritative for code.
+
+## UVM on open-source Verilator — TODO (blocked)
+
+A license-free UVM-on-Verilator port (like the sibling bridge repos: a
+`.../vlt` Makefile + a GitHub Actions workflow that builds Verilator 5.050 +
+installs **z3** for `randomize()`, then lint + a `--binary` smoke) is planned
+but **blocked** on Verilator-incompatible source. See the "OSS Verilator UVM
+port" task in `PLAN.md` for the specific blockers and the exact recipe.
