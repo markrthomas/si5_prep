@@ -1,0 +1,68 @@
+[*]
+[*] GTKWave save file — rtl_rand_tb (license-free random AXI4-Lite test)
+[*] Opened by `make wave` on sim/rtl_rand.fst. Groups the five AXI4-Lite
+[*] channels, then the DUT registers next to the TB reference model so a
+[*] scoreboard FAIL can be traced to the register that diverged.
+[*]
+[dumpfile] "rtl_rand.fst"
+[timestart] 0
+[size] 1600 900
+[pos] -1 -1
+[treeopen] rtl_rand_tb.
+[sst_width] 240
+[signals_width] 260
+[sst_expanded] 1
+[sst_vpaned_height] 300
+@200
+-Clock / Reset
+@28
+rtl_rand_tb.aclk
+rtl_rand_tb.aresetn
+@200
+-AW / W (write request)
+@28
+rtl_rand_tb.awvalid
+rtl_rand_tb.awready
+@22
+rtl_rand_tb.awaddr[31:0]
+@28
+rtl_rand_tb.wvalid
+rtl_rand_tb.wready
+@22
+rtl_rand_tb.wdata[31:0]
+rtl_rand_tb.wstrb[3:0]
+@200
+-B (write response)
+@28
+rtl_rand_tb.bvalid
+rtl_rand_tb.bready
+rtl_rand_tb.bresp[1:0]
+@200
+-AR / R (read)
+@28
+rtl_rand_tb.arvalid
+rtl_rand_tb.arready
+@22
+rtl_rand_tb.araddr[31:0]
+@28
+rtl_rand_tb.rvalid
+rtl_rand_tb.rready
+rtl_rand_tb.rresp[1:0]
+@22
+rtl_rand_tb.rdata[31:0]
+@200
+-DUT registers
+@22
+rtl_rand_tb.dut.reg0[31:0]
+rtl_rand_tb.dut.reg1[31:0]
+rtl_rand_tb.dut.reg3[31:0]
+@200
+-TB reference model
+@22
+rtl_rand_tb.m_reg0[31:0]
+rtl_rand_tb.m_reg1[31:0]
+rtl_rand_tb.m_reg3[31:0]
+@24
+rtl_rand_tb.n_fail
+[pattern_trace] 1
+[pattern_trace] 0

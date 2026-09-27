@@ -31,10 +31,10 @@ endif
 
 # Pass through only variables explicitly set by the caller. Passing TEST=
 # would override sim/Makefile's defaults with empty values.
-SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT,$(if $($(v)),$(v)=$($(v))))
+SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT NTXN,$(if $($(v)),$(v)=$($(v))))
 
 .PHONY: all rtl_test rtl_check sim \
-        regression rand_regress waves iverilog_waves \
+        regression rand_regress waves iverilog_waves iverilog_rand wave \
         formal_check formal_prove formal_prove_all \
         arbiter_formal_bmc arbiter_formal_cover arbiter_formal_all \
         tl_smoke tl_smoke_vlt tl_lint tl_props_check \
@@ -136,6 +136,12 @@ waves:
 iverilog_waves:
 	$(MAKE) -C $(SIMDIR) iverilog_waves $(SIM_VARS)
 
+iverilog_rand:
+	$(MAKE) -C $(SIMDIR) iverilog_rand $(SIM_VARS)
+
+wave:
+	$(MAKE) -C $(SIMDIR) wave $(SIM_VARS)
+
 multi_test:
 	$(MAKE) -C $(SIMDIR) multi_test $(SIM_VARS)
 
@@ -167,6 +173,8 @@ help:
 	@echo "   rtl_test RTLTOOL=iverilog    Force iverilog compile + smoke sim"
 	@echo "   rtl_check          Both Verilator lint AND iverilog sim"
 	@echo "   iverilog_waves     iverilog smoke sim + FST waveform (gtkwave rtl_smoke.fst)"
+	@echo "   iverilog_rand      license-free constrained-random test (SEED=<n> NTXN=<n>)"
+	@echo "   wave               iverilog_rand w/ fresh random seed + FST, open in GTKWave"
 	@echo "   formal_check       Verilator lint of rtl/axi4lite_formal_props.sv"
 	@echo "   formal_prove       SymbiYosys bmc + cover (oss-cad-suite required)"
 	@echo "   formal_prove_all   bmc + cover + k-induction (all passing)"

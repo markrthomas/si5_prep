@@ -72,7 +72,7 @@ VLT_FLAGS    := --lint-only --sv --timing --Wall \
 
 .PHONY: all xcelium questa vcs \
         waves regression rand_regress \
-        verilator_check iverilog_check iverilog_sim iverilog_waves \
+        verilator_check iverilog_check iverilog_sim iverilog_waves iverilog_rand wave \
         formal_check formal_prove formal_prove_all \
         arbiter_formal_bmc arbiter_formal_cover arbiter_formal_all \
         tl_smoke tl_smoke_vlt tl_lint tl_props_check \
@@ -180,6 +180,36 @@ iverilog_waves:
 	$(VVP) ../rtl_smoke.vvp
 	vcd2fst rtl_smoke.vcd ../rtl_smoke.fst && rm -f rtl_smoke.vcd
 	@echo "Waveform written to rtl_smoke.fst  (open with: gtkwave ../rtl_smoke.fst)"
+
+# License-free constrained-random test (tb/top/rtl_rand_tb.sv) — the OSS
+# counterpart of axi4lite_rand_test: random R/W, addresses (incl. SLVERR),
+# strobes, AW/W ordering and backpressure, scoreboarded against a register
+# model. SEED/NTXN pick the run. vvp exits 0 even on $finish(1), so the
+# verdict is taken from the log.
+NTXN ?= 200
+RAND_SRC := ../rtl/axi4lite_slave.sv ../tb/top/rtl_rand_tb.sv
+iverilog_rand:
+	$(IVERILOG) -g2012 -Wall -o rtl_rand.vvp $(RAND_SRC)
+	$(VVP) -n rtl_rand.vvp +seed=$(SEED) +ntxn=$(NTXN) | tee rtl_rand.log
+	@grep -q "RAND CHECK PASSED" rtl_rand.log
+
+# `make wave`: one rtl_rand_tb run with a fresh random seed (SEED=<n> to
+# replay), dumped to rtl_rand.fst, then opened in GTKWave with the rtl_rand.gtkw
+# layout zoomed to fit (zoom_full.tcl). Waves open on a FAIL too — that is when
+# you want them. No gtkwave on PATH is a clean skip after the dump.
+WAVE_SEED := $(if $(filter command line environment,$(origin SEED)),$(SEED),$(shell echo $$(( $$(od -An -N4 -tu4 /dev/urandom) % 2147483646 + 1 ))))
+wave:
+	@echo "[WAVE] rtl_rand_tb with random seed: SEED=$(WAVE_SEED)"
+	$(IVERILOG) -g2012 -Wall -DWAVES -o rtl_rand.vvp $(RAND_SRC)
+	$(VVP) -n rtl_rand.vvp -fst +seed=$(WAVE_SEED) +ntxn=$(NTXN) | tee rtl_rand.log
+	@if grep -q "RAND CHECK PASSED" rtl_rand.log; then echo "[WAVE] PASS (SEED=$(WAVE_SEED))"; \
+	else echo "[WAVE] *** TEST FAILED (SEED=$(WAVE_SEED)) — opening waves for debug ***"; fi
+	@if command -v gtkwave >/dev/null 2>&1; then \
+		echo "[WAVE] opening sim/rtl_rand.fst with sim/rtl_rand.gtkw"; \
+		exec gtkwave -S zoom_full.tcl rtl_rand.fst rtl_rand.gtkw; \
+	else \
+		echo "[WAVE] gtkwave not on PATH — dump is at sim/rtl_rand.fst (layout: sim/rtl_rand.gtkw)"; \
+	fi
 
 rtl_check: verilator_check iverilog_sim
 

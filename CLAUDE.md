@@ -33,6 +33,8 @@ All commands work from the repo root (top Makefile delegates to `sim/Makefile`).
 | TL-UL UVM smoke (Xcelium) | `make tl_uvm` |
 | TL-UL UVM regression (5 tests) | `make tl_uvm_regress` (override single test with `TL_TEST=<class>`) |
 | iverilog smoke + FST wave | `make iverilog_waves` then `gtkwave rtl_smoke.fst` |
+| License-free random test (iverilog) | `make iverilog_rand [SEED=<n>] [NTXN=<n>]` — `tb/top/rtl_rand_tb.sv` |
+| Random test + FST + GTKWave | `make wave` (fresh seed each run; `SEED=<n>` replays) — layout `sim/rtl_rand.gtkw` |
 | Clean everything | `make clean` |
 
 CI (`.github/workflows/rtl-checks.yml`) only runs `make rtl_test RTLTOOL=iverilog` and `make tl_smoke` — i.e. only the license-free paths. Anything Xcelium/Questa/VCS-only must be verified locally.
