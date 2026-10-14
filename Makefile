@@ -41,6 +41,7 @@ SIM_VARS = $(foreach v,TEST SEED WAVES N TIMEOUT NTXN,$(if $($(v)),$(v)=$($(v)))
         tl_formal_prove tl_formal_cover tl_formal_kinduct tl_formal_all tl_formal_mo1 \
         tl_uvm tl_uvm_regress \
         multi_test cov_report sva_lint \
+        lint regress coverage formal ci stress _iverilog_sim \
         clean help _no_rtl_tool
 
 # ── Default ─────────────────────────────────────────────────────────────────
@@ -122,7 +123,12 @@ tl_uvm_regress:
 
 # ── UVM simulation (requires Xcelium / Questa / VCS) ────────────────────────
 sim:
-	$(MAKE) -C $(SIMDIR) xcelium $(SIM_VARS)
+	@if command -v xrun >/dev/null 2>&1; then \
+		$(MAKE) -C $(SIMDIR) xcelium $(SIM_VARS); \
+	else \
+		echo "[SIM] xrun not found; running the license-free RTL smoke instead (UVM bench needs Xcelium)"; \
+		$(MAKE) rtl_test; \
+	fi
 
 regression:
 	$(MAKE) -C $(SIMDIR) regression $(SIM_VARS)
@@ -158,6 +164,34 @@ SVA_LINT_FILES := \
 sva_lint:
 	python3 tools/sva_lint.py $(SVA_LINT_FILES)
 
+# ── Standard DV targets (DV_STANDARDS.md) ──────────────────────────────────
+# License-free only: the Xcelium/Questa/VCS UVM flow stays under sim /
+# regression / rand_regress.
+lint:
+	$(MAKE) -C $(SIMDIR) verilator_check $(SIM_VARS)
+	$(MAKE) -C $(SIMDIR) tl_lint $(SIM_VARS)
+
+_iverilog_sim:
+	$(MAKE) -C $(SIMDIR) iverilog_sim $(SIM_VARS)
+
+regress: lint _iverilog_sim tl_smoke
+	@echo "[REGRESS] lint + iverilog smoke + TL-UL smoke PASSED"
+
+coverage:
+	@echo "[COVERAGE] n/a without a licensed simulator: 'make cov_report' needs Xcelium (see COVERAGE_NOTES.md)"
+
+formal:
+	@if command -v sby >/dev/null 2>&1; then \
+		$(MAKE) formal_check formal_prove_all arbiter_formal_all tl_formal_all; \
+	else \
+		echo "[FORMAL] sby not found; install SymbiYosys (OSS CAD Suite) to run formal"; \
+	fi
+
+ci: regress coverage formal
+	@echo "[CI] regress + coverage + formal done"
+
+stress: iverilog_rand
+
 # ── Clean ────────────────────────────────────────────────────────────────────
 clean:
 	$(MAKE) -C $(SIMDIR) clean
@@ -167,6 +201,15 @@ help:
 	@echo "============================================================"
 	@echo " AXI4-Lite UVM TB — top-level Makefile"
 	@echo "============================================================"
+	@echo " Standard targets (license-free; see DV_STANDARDS.md):"
+	@echo "   lint               Verilator lint of AXI4-Lite + TL-UL RTL"
+	@echo "   sim                Xcelium UVM run if xrun is on PATH, else license-free RTL smoke"
+	@echo "   regress            lint + iverilog smoke + TL-UL smoke (fast gate)"
+	@echo "   coverage           n/a stub (cov_report needs Xcelium)"
+	@echo "   formal             SymbiYosys proofs (stub message if sby is absent)"
+	@echo "   ci                 regress + coverage + formal"
+	@echo "   stress             iverilog constrained-random test (SEED=<n> NTXN=<n>)"
+	@echo ""
 	@echo " RTL checks (no simulator license needed):"
 	@echo "   rtl_test           Lint/sim with auto-detected tool ($(RTLTOOL))"
 	@echo "   rtl_test RTLTOOL=verilator   Force Verilator lint"
