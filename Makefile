@@ -252,3 +252,9 @@ help:
 	@echo " Clean:"
 	@echo "   clean              Remove all build artifacts"
 	@echo "============================================================"
+	@echo "  swarm      Swarm A (verification) via Claude Code; swarm-rr = Swarm B (random regression); swarm-dry = show the command"
+	@echo "  batch      the Railway batch (docker/entrypoint.sh ci); board = swarm status; heavy T=<t> = one heavy target at a time"
+	@echo "  swarm-profile / swarm-kit-check   print .claude/swarm.env / check kit drift (shared kit: markrthomas/dv-swarm-kit)"
+
+# shared swarm/infra targets (markrthomas/dv-swarm-kit)
+include swarm.mk
